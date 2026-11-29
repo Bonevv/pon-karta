@@ -17,33 +17,90 @@ const Sync = (() => {
     return !!(s.syncUrl && s.syncUrl.trim() && s.syncPass);
   }
 
+  /** Проверява как изглежда адресът. Връща текст с проблема или '' ако е наред */
+  function urlProblem(url) {
+    if (!url) return 'Не е въведен адрес на скрипта.';
+    if (/\s/.test(url)) return 'В адреса има интервал.';
+    if (!/^https?:\/\//.test(url)) return 'Адресът трябва да започва с https://';
+    if (/script\.google\.com/.test(url)) {
+      if (/\/dev\/?$/.test(url)) return 'Това е тестовият адрес (/dev). Трябва адресът от Deploy, който завършва на /exec.';
+      if (/\/edit/.test(url)) return 'Това е адресът на редактора. Трябва адресът от Deploy, който завършва на /exec.';
+      if (!/\/exec\/?$/.test(url)) return 'Адресът трябва да завършва на /exec.';
+    }
+    return '';
+  }
+
+  // Заявки през Android частта (заобикалят ограниченията на WebView)
+  const pendingNative = {};
+  window.__nativeHttpDone = (id, status, text, err) => {
+    const p = pendingNative[id];
+    if (!p) return;
+    clearTimeout(p.timer);
+    delete pendingNative[id];
+    if (err) p.reject(new Error(nativeErrorText(err)));
+    else p.resolve({ status, text });
+  };
+
+  function nativeErrorText(err) {
+    if (err === 'nohost') return 'Няма интернет или Google не се отваря от тази мрежа.';
+    if (err === 'timeout') return 'Сървърът не отговори навреме. Опитайте пак.';
+    if (err.startsWith('ssl')) return 'Проблем със сигурната връзка. Проверете датата и часа на таблета.';
+    return 'Грешка при връзката (' + err.replace(/^other:/, '') + ')';
+  }
+
+  function nativeHttp(url, body, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const id = uid('h');
+      const timer = setTimeout(() => {
+        delete pendingNative[id];
+        reject(new Error('Сървърът не отговори навреме. Опитайте пак.'));
+      }, timeoutMs + 5000);
+      pendingNative[id] = { resolve, reject, timer };
+      window.AndroidBridge.http(id, 'POST', url, body, timeoutMs);
+    });
+  }
+
+  async function webHttp(url, body, timeoutMs) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        body,
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        redirect: 'follow',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      return { status: res.status, text: await res.text() };
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Сървърът не отговори навреме. Опитайте пак.');
+      if (navigator.onLine === false) throw new Error('Няма интернет.');
+      throw new Error('Няма връзка със скрипта. Проверете адреса и дали в Deploy „Who has access“ е „Anyone“.');
+    } finally {
+      if (t) clearTimeout(t);
+    }
+  }
+
   async function call(action, payload, timeoutMs) {
     const s = Settings.all();
     const url = (s.syncUrl || '').trim();
-    if (!url) throw new Error('Не е въведен адрес на скрипта');
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs || 90000);
-    let res;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        body: JSON.stringify(Object.assign({}, payload, { action, password: s.syncPass || '' })),
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        redirect: 'follow',
-        signal: ctrl.signal,
-      });
-    } catch (e) {
-      if (e.name === 'AbortError') throw new Error('Сървърът не отговори навреме');
-      throw new Error('Няма интернет или адресът е грешен');
-    } finally {
-      clearTimeout(t);
-    }
-    const txt = await res.text();
+    const bad = urlProblem(url);
+    if (bad) throw new Error(bad);
+    timeoutMs = timeoutMs || 90000;
+    const body = JSON.stringify(Object.assign({}, payload, { action, password: s.syncPass || '' }));
+    const useNative = Native.has() && typeof window.AndroidBridge.http === 'function';
+    const res = useNative ? await nativeHttp(url, body, timeoutMs) : await webHttp(url, body, timeoutMs);
+    const txt = res.text || '';
     let data;
     try { data = JSON.parse(txt); }
     catch (e) {
-      if (/<html/i.test(txt)) throw new Error('Скриптът не е публикуван правилно — „Кой има достъп“ трябва да е „Всеки“');
-      throw new Error('Неразбираем отговор от сървъра');
+      if (res.status === 401 || res.status === 403 || /accounts\.google\.com|ServiceLogin|signin/i.test(txt)) {
+        throw new Error('Скриптът иска вход в Google. В Deploy → Manage deployments сложете „Who has access: Anyone“ и New version.');
+      }
+      if (res.status === 404 || /unable to open the file/i.test(txt)) throw new Error('Грешен адрес на скрипта. Копирайте наново адреса от Deploy (завършва на /exec).');
+      if (/Script function not found/i.test(txt)) throw new Error('Кодът не е запазен преди публикуването. Запазете (Ctrl+S) и направете Deploy с New version.');
+      if (/<html/i.test(txt)) throw new Error('Скриптът върна страница вместо данни (код ' + res.status + '). Проверете Deploy: Execute as „Me“, Who has access „Anyone“.');
+      throw new Error('Неразбираем отговор от сървъра (код ' + res.status + ').');
     }
     if (!data.ok) throw new Error(data.error || 'Грешка на сървъра');
     return data;
@@ -165,7 +222,7 @@ const Sync = (() => {
   }
 
   return {
-    state, start, syncNow, fetchPhoto, test, configured, pendingCount,
+    state, start, syncNow, fetchPhoto, test, configured, pendingCount, urlProblem,
     onChange: (fn) => listeners.add(fn),
     resetAndPull: async () => {
       Store.setMeta('rev', 0);

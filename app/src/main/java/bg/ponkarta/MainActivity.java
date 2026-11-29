@@ -26,14 +26,24 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+
+import javax.net.ssl.SSLException;
 
 /**
  * PON Карта — основният екран.
@@ -331,6 +341,70 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> openExternal(Uri.parse(url)));
         }
 
+        /**
+         * HTTP заявка от Android частта (за синхронизацията с Google).
+         * Следва пренасочванията сама и връща резултата с window.__nativeHttpDone(id, код, текст, грешка).
+         */
+        @JavascriptInterface
+        public void http(final String id, final String method, final String url, final String body, final int timeoutMs) {
+            new Thread(() -> {
+                int status = 0;
+                String text = "";
+                String err = "";
+                try {
+                    String u = url;
+                    String m = method == null ? "GET" : method;
+                    byte[] data = body == null ? null : body.getBytes(StandardCharsets.UTF_8);
+                    int timeout = timeoutMs > 0 ? timeoutMs : 90000;
+                    for (int hop = 0; hop < 8; hop++) {
+                        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+                        c.setInstanceFollowRedirects(false);
+                        c.setConnectTimeout(Math.min(timeout, 30000));
+                        c.setReadTimeout(timeout);
+                        c.setRequestMethod(m);
+                        c.setRequestProperty("User-Agent", "PONKarta/" + BuildConfig.VERSION_NAME + " (Android)");
+                        c.setRequestProperty("Accept", "application/json, text/plain, */*");
+                        if ("POST".equals(m) && data != null) {
+                            c.setDoOutput(true);
+                            c.setRequestProperty("Content-Type", "text/plain;charset=utf-8");
+                            c.setFixedLengthStreamingMode(data.length);
+                            try (OutputStream o = c.getOutputStream()) {
+                                o.write(data);
+                            }
+                        }
+                        status = c.getResponseCode();
+                        String loc = c.getHeaderField("Location");
+                        if (status >= 300 && status < 400 && loc != null) {
+                            u = new URL(new URL(u), loc).toString();
+                            if (status != 307 && status != 308) {
+                                m = "GET";
+                                data = null;
+                            }
+                            c.disconnect();
+                            continue;
+                        }
+                        InputStream in = status >= 400 ? c.getErrorStream() : c.getInputStream();
+                        text = in == null ? "" : readAll(in);
+                        c.disconnect();
+                        break;
+                    }
+                } catch (UnknownHostException e) {
+                    err = "nohost";
+                } catch (SocketTimeoutException e) {
+                    err = "timeout";
+                } catch (SSLException e) {
+                    err = "ssl:" + e.getMessage();
+                } catch (Exception e) {
+                    err = "other:" + e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                }
+                final String js = "window.__nativeHttpDone && window.__nativeHttpDone("
+                        + JSONObject.quote(id) + "," + status + "," + JSONObject.quote(text) + "," + JSONObject.quote(err) + ")";
+                runOnUiThread(() -> {
+                    if (web != null) web.evaluateJavascript(js, null);
+                });
+            }).start();
+        }
+
         @JavascriptInterface
         public void print(final String title) {
             runOnUiThread(() -> {
@@ -355,6 +429,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void exitApp() {
             runOnUiThread(MainActivity.this::finish);
+        }
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        try (InputStream is = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
