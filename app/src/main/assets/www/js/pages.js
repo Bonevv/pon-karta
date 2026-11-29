@@ -263,11 +263,18 @@ const Pages = (() => {
             h('div', { style: { flex: '0 0 auto' } }, h('button', { class: 'btn small', type: 'button', onclick: () => { pass.type = pass.type === 'password' ? 'text' : 'password'; } }, '👁')))),
           h('label', { class: 'check' }, auto, 'Автоматична синхронизация (всяка минута)'),
           status,
+          Settings.get('syncFolder') ? h('button', { class: 'btn ghost', style: { paddingLeft: 0 }, onclick: () => Native.open(Settings.get('syncFolder')) }, 'Отвори папката с данните в Google Drive') : null,
           h('div', { class: 'btns', style: { marginTop: '10px' } },
             h('button', {
               class: 'btn', onclick: async () => {
                 saveSync();
-                try { const r = await Sync.test(); toast(`Връзката работи ✓ (${r.rev} промени на сървъра)`); }
+                try {
+                  const r = await Sync.test();
+                  Sync.log(`Проверка: връзката работи, на сървъра има ${r.rev} промени. Папка: ${r.folder || '?'}`);
+                  toast(`Връзката работи ✓ (${r.rev} промени на сървъра)`);
+                  if (r.folder) Settings.set('syncFolder', r.folder);
+                  page.render();
+                }
                 catch (e) { toast(e.message, 'error'); }
               }
             }, 'Провери връзката'),
@@ -279,6 +286,21 @@ const Pages = (() => {
                 }
               }
             }, 'Изтегли всичко наново'))));
+
+        // дневник на синхронизацията
+        const logBox = h('div', { class: 'synclog' });
+        const paintLog = () => {
+          logBox.innerHTML = '';
+          const lines = Sync.logLines().slice().reverse();
+          if (!lines.length) logBox.appendChild(h('div', { class: 'hint' }, 'Още няма записи.'));
+          lines.forEach(l => logBox.appendChild(h('div', { class: 'synclog-row' }, h('b', null, fmtDate(l.t).slice(11) + ' '), l.m)));
+        };
+        paintLog();
+        Sync.onChange(paintLog);
+        wrap.appendChild(h('div', { class: 'card' },
+          h('details', null, h('summary', { style: { fontWeight: 700, cursor: 'pointer' } }, 'Дневник на синхронизацията'),
+            h('div', { class: 'hint', style: { margin: '6px 0' } }, 'Ако нещо не се праща, направете снимка на екрана с това и я пратете.'),
+            logBox)));
 
         // карта
         const tilesSel = h('select', null, Object.entries(TILE_SOURCES).map(([k, v]) => h('option', { value: k, selected: s.tiles === k }, v.label)));
