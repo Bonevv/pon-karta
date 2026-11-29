@@ -12,6 +12,16 @@ const Sync = (() => {
 
   function emit() { listeners.forEach(fn => { try { fn(state); } catch (e) { console.error(e); } }); }
 
+  // Дневник на синхронизацията (последните 40 реда) — за проверка какво става
+  const LOG_KEY = 'ponkarta.synclog';
+  let logLines = [];
+  try { logLines = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch (e) { logLines = []; }
+  function log(msg) {
+    logLines.push({ t: Date.now(), m: msg });
+    if (logLines.length > 40) logLines = logLines.slice(-40);
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(logLines)); } catch (e) { /* няма място */ }
+  }
+
   function configured() {
     const s = Settings.all();
     return !!(s.syncUrl && s.syncUrl.trim() && s.syncPass);
@@ -132,13 +142,13 @@ const Sync = (() => {
     const enc = await encode(Object.assign({}, payload, { action, password: s.syncPass || '' }));
     let data;
     if (enc.d.length <= PART) {
-      data = await getJson(`${url}${sep}z=${enc.z}&p=${encodeURIComponent(enc.d)}`, timeoutMs);
+      data = await getJson(`${url}${sep}r=${uid('')}&z=${enc.z}&p=${encodeURIComponent(enc.d)}`, timeoutMs);
     } else {
       const id = uid('u');
       const parts = [];
       for (let i = 0; i < enc.d.length; i += PART) parts.push(enc.d.slice(i, i + PART));
       const n = parts.length;
-      const sendPart = (i) => getJson(`${url}${sep}u=${id}&i=${i}&n=${n}&z=${enc.z}&d=${encodeURIComponent(parts[i])}`, timeoutMs);
+      const sendPart = (i) => getJson(`${url}${sep}r=${uid('')}&u=${id}&i=${i}&n=${n}&z=${enc.z}&d=${encodeURIComponent(parts[i])}`, timeoutMs);
       for (let i = 0; i < n - 1; i++) {
         const r = await sendPart(i);
         if (!r.ok) throw new Error(r.error || 'Грешка при изпращане');
@@ -173,27 +183,41 @@ const Sync = (() => {
     state.running = true;
     state.status = 'syncing';
     emit();
+    const hadNodes = Store.nodes().length;
+    let pulled = 0;
+    let retriedFull = false;
     try {
       let rounds = 0;
       // пращаме на порции, за да не е твърде голяма една заявка
       while (rounds++ < 50) {
         const ids = Array.from(Store.dirty).slice(0, 500);
         const changes = ids.map(id => Store.getRaw(id)).filter(Boolean).map(clean);
-        const res = await call('sync', { since: Store.meta.rev || 0, sid: Store.meta.sid || '', changes });
+        const since = Store.meta.rev || 0;
+        const res = await call('sync', { since, sid: Store.meta.sid || '', changes });
 
         if (res.reset) {
           // нов или друг сървър: качваме всичко, което имаме, и изтегляме всичко
+          log(`Сървърът е нов за този телефон (${String(res.sid || '').slice(0, 8)}). Качвам всичко отначало.`);
           Store.setMeta('sid', res.sid);
           Store.setMeta('rev', 0);
           Store.markAllDirty();
           continue;
         }
 
-        // изпратените записи вече са на сървъра
+        // кои от пратените сървърът реално е записал (трябва да ги има в отговора)
+        const back = new Map((res.objects || []).map(o => [o.id, o]));
+        let notConfirmed = 0;
         for (const c of changes) {
-          const cur = Store.getRaw(c.id);
-          if (cur && cur.updatedAt === c.updatedAt) Store.dirty.delete(c.id);
+          const o = back.get(c.id);
+          if (o && (o.updatedAt || 0) >= (c.updatedAt || 0)) {
+            const cur = Store.getRaw(c.id);
+            if (cur && cur.updatedAt === c.updatedAt) Store.dirty.delete(c.id);
+          } else {
+            notConfirmed++;
+          }
         }
+        log(`Пратени ${changes.length}, приети ${res.accepted != null ? res.accepted : '?'}, получени ${(res.objects || []).length}, номер на сървъра ${res.rev}` +
+          (notConfirmed ? `, непотвърдени ${notConfirmed}` : ''));
         // промените на колегите
         let changed = false;
         for (const o of res.objects || []) {
@@ -209,20 +233,37 @@ const Sync = (() => {
           }
           Store.putRemote(o);
           changed = true;
+          if (o.kind === 'node') pulled++;
         }
         Store.setMeta('rev', res.rev || 0);
         Store.setMeta('dirty', Array.from(Store.dirty));
         if (changed) Store.emit();
+        if (notConfirmed) {
+          if (!retriedFull) {
+            // взимаме всичко от сървъра и пробваме още веднъж
+            retriedFull = true;
+            Store.setMeta('rev', 0);
+            continue;
+          }
+          throw new Error(`Сървърът не записа ${notConfirmed} ${notConfirmed === 1 ? 'промяна' : 'промени'}. Те остават в телефона. Вижте дневника в Настройки.`);
+        }
         if (Store.dirty.size === 0 || changes.length === 0) break;
       }
       await uploadPhotos();
       state.status = 'ok';
       state.error = '';
       state.lastSync = Date.now();
-      if (manual) toast('Синхронизирано ✓');
+      if (pulled && hadNodes === 0 && Store.nodes().length) {
+        // празно приложение (ново или преинсталирано) — показваме изтеглената мрежа
+        setTimeout(() => MapView.fitAll(), 300);
+        toast(`Изтеглени ${Store.nodes().length} обекта ✓`);
+      } else if (manual) {
+        toast(pulled ? `Синхронизирано ✓ (${pulled} промени от колегите)` : 'Синхронизирано ✓');
+      }
     } catch (e) {
       state.status = 'error';
       state.error = e.message || String(e);
+      log('Грешка: ' + state.error);
       if (manual) toast(state.error, 'error');
     } finally {
       state.running = false;
@@ -273,6 +314,7 @@ const Sync = (() => {
 
   return {
     state, start, syncNow, fetchPhoto, test, configured, pendingCount, urlProblem,
+    log, logLines: () => logLines.slice(),
     onChange: (fn) => listeners.add(fn),
     resetAndPull: async () => {
       Store.setMeta('rev', 0);
