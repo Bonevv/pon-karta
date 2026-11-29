@@ -312,6 +312,21 @@ const Pages = (() => {
           h('div', { class: 'field-label' }, 'Видове обекти в менюто „Добави“'),
           typesBox));
 
+        // обновяване
+        const repoInp = h('input', { type: 'text', value: Settings.get('updateRepo') || UPDATE_REPO, placeholder: 'потребител/хранилище' });
+        repoInp.addEventListener('change', () => Settings.set('updateRepo', repoInp.value.trim()));
+        const tokInp = h('input', { type: 'password', value: Settings.get('updateToken') || '', placeholder: 'само ако хранилището е частно' });
+        tokInp.addEventListener('change', () => Settings.set('updateToken', tokInp.value.trim()));
+        const autoUpd = h('input', { type: 'checkbox', checked: Settings.get('autoUpdate') !== false });
+        autoUpd.addEventListener('change', () => Settings.set('autoUpdate', autoUpd.checked));
+        wrap.appendChild(h('div', { class: 'card' },
+          h('div', { class: 'card-title' }, h('span', { class: 'grow' }, 'Обновяване'), h('span', { class: 'hint' }, 'версия ' + Native.version())),
+          h('div', { class: 'hint', style: { marginBottom: '10px' } }, 'Приложението проверява в GitHub дали има нова версия. Ако има, я сваля и пита за инсталиране. Данните остават.'),
+          h('label', { class: 'check' }, autoUpd, 'Проверявай сам при пускане'),
+          field('Хранилище в GitHub', repoInp),
+          field('Ключ за достъп (token)', tokInp, 'Трябва само ако хранилището е частно. Вижте Помощ.'),
+          h('button', { class: 'btn primary', html: ICONS.upload + ' Провери сега', onclick: () => Updater.check(true) })));
+
         // данни
         wrap.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'Данни'),
           h('div', { class: 'hint', style: { marginBottom: '10px' } }, 'Архивът може да се запише във вашия Google Drive — изберете Drive в прозореца за запис.'),
@@ -477,8 +492,10 @@ const Pages = (() => {
       { label: 'Покажи цялата мрежа', icon: ICONS.eye, value: 'fit' },
       { label: 'Настройки', icon: ICONS.settings, value: 'settings' },
       { label: 'Експорт и архив', icon: ICONS.download, value: 'export' },
+      { label: 'Провери за нова версия', icon: ICONS.upload, value: 'update', sub: 'сега е ' + Native.version() },
       { label: 'Помощ', icon: ICONS.help, value: 'help' },
     ]);
+    if (v === 'update') { Updater.check(true); return; }
     if (v === 'search') search();
     else if (v === 'areas') Areas.manage();
     else if (v === 'reports') Reports.open();
@@ -758,15 +775,21 @@ const HELP_HTML = `
 <h3 id="help-sync">Работа в екип (Google Drive)</h3>
 <p>Прави се веднъж, от един човек:</p>
 <ol>
-  <li>Влезте в Google акаунта, в който ще стоят данните. По-добре да е отделен, фирмен.</li>
-  <li>Отворете script.google.com и натиснете „Нов проект“.</li>
+  <li>Влезте в Google акаунта, в който ще стоят данните. По-добре да е отделен, фирмен, но обикновен @gmail.com.</li>
+  <li>Отворете script.google.com и натиснете „New project“.</li>
   <li>Изтрийте каквото има и поставете файла Code.gs (от папката google-apps-script).</li>
-  <li>На реда с PASSWORD сменете паролата и запазете.</li>
-  <li>„Внедряване“, „Ново внедряване“, вид „Уеб приложение“. Изпълнявай като: Аз. Кой има достъп: Всеки. После разрешете достъпа.</li>
-  <li>Копирайте адреса, който завършва на /exec.</li>
+  <li>На реда с PASSWORD сменете паролата и запазете с Ctrl+S.</li>
+  <li>Deploy, New deployment, вид „Web app“. Execute as: Me. Who has access: Anyone (не „Anyone with Google account“). После разрешете достъпа.</li>
+  <li>Копирайте Web app URL, който завършва на /exec.</li>
 </ol>
-<p>На всеки телефон: Меню, Настройки, Синхронизация. Поставяте адреса и паролата и натискате „Синхронизирай“.</p>
+<p>На всеки телефон: Меню, Настройки, Синхронизация. Поставяте адреса и паролата и натискате „Провери връзката“.</p>
+<p>Ако Code.gs се смени с нова версия: поставете новия текст, но си върнете паролата на реда PASSWORD. После Deploy, Manage deployments, моливчето, Version: New version, Deploy. Адресът остава същият.</p>
 <p>Данните стоят в папка „PON Карта“ в Drive, снимките в „PON Карта/Снимки“. Приложението работи и без интернет. Каквото сте въвели, се праща, когато има връзка. Ако двама пипнат едно и също, остава по-новото.</p>
+
+<h3>Нова версия на приложението</h3>
+<p>Когато в GitHub има нова версия, приложението само пита дали да я свали. Натискате „Обнови“, после „Инсталиране“. Данните остават. Може да проверите и ръчно: Меню, „Провери за нова версия“.</p>
+<p>Първия път Android ще поиска да разрешите инсталиране от PON Карта. Разрешавате и се връщате назад.</p>
+<p>Ако хранилището в GitHub е частно, трябва ключ за достъп. В GitHub: снимката горе вдясно, Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. Избирате само хранилището pon-karta и право Contents: Read-only. Копирате ключа и го поставяте в приложението, в Настройки, Обновяване. Прави се на всеки телефон.</p>
 
 <h3>Експорт</h3>
 <p>От менюто, „Експорт и архив“: таблица за Excel, файл за Google Earth и архив, от който всичко може да се върне. При запис може да изберете Google Drive.</p>

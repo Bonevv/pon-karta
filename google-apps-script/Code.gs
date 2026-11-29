@@ -1,16 +1,22 @@
 /**
  * PON Карта — сървър за синхронизация в Google Drive.
+ * Версия на протокола: 2 (заявките идват с GET, на части при нужда).
  *
  * КАК СЕ ИНСТАЛИРА (веднъж):
  *   1. Влезте в Google акаунта, в чийто Drive ще се пазят данните.
- *   2. Отворете https://script.google.com → „Нов проект“.
+ *   2. Отворете https://script.google.com и натиснете „New project“ (Нов проект).
  *   3. Изтрийте всичко в Code.gs и поставете целия този файл.
- *   4. Сменете паролата на реда PASSWORD отдолу и натиснете 💾 (Запази).
- *   5. „Внедряване“ (Deploy) → „Ново внедряване“ → тип „Уеб приложение“:
- *        - Изпълнявай като: Аз (вашият акаунт)
- *        - Кой има достъп: Всеки
- *      → „Внедряване“ → разрешете достъпа → копирайте адреса (завършва на /exec).
+ *   4. Сменете паролата на реда PASSWORD отдолу и запазете (Ctrl+S).
+ *   5. Deploy → New deployment → вид „Web app“:
+ *        Execute as: Me
+ *        Who has access: Anyone
+ *      Deploy → разрешете достъпа → копирайте Web app URL (завършва на /exec).
  *   6. В приложението: Меню → Настройки → Синхронизация → поставете адреса и паролата.
+ *
+ * АКО СМЕНЯТЕ ТОЗИ ФАЙЛ ПО-КЪСНО:
+ *   Поставете новия текст, НО ЗАПАЗЕТЕ СВОЯТА ПАРОЛА на реда PASSWORD.
+ *   После Deploy → Manage deployments → молив → Version: New version → Deploy.
+ *   Адресът остава същият.
  *
  * Данните се пазят в папка „PON Карта“ в Drive на този акаунт:
  *   meta.json, data-00.json … data-15.json — обектите
@@ -23,36 +29,97 @@ const PASSWORD = 'СМЕНИ-МЕ';
 const ROOT_FOLDER_NAME = 'PON Карта';
 const PHOTOS_FOLDER_NAME = 'Снимки';
 const SHARDS = 16;
+const API = 2;
+const MAX_PART = 9000;
 
 // ------------------------------------------------------------------ вход
 
-function doGet() {
-  return json_({ ok: true, app: 'PON Карта', message: 'Сървърът за синхронизация работи.' });
+/**
+ * GET заявки:
+ *   ?z=1&p=...              цялата заявка (gzip + base64), ако е малка
+ *   ?u=ID&i=0&n=5&z=1&d=... част i от n на голяма заявка
+ *   без параметри           проверка, че сървърът работи
+ */
+function doGet(e) {
+  var q = (e && e.parameter) || {};
+  if (q.u) return json_(part_(q));
+  if (q.p) return json_(handleEncoded_(q.p, q.z));
+  return json_({ ok: true, app: 'PON Карта', api: API, message: 'Сървърът за синхронизация работи.' });
 }
 
+/** Стар начин (POST) — оставен за съвместимост */
 function doPost(e) {
   var req;
   try {
     req = JSON.parse(e.postData.contents);
   } catch (err) {
-    return json_({ ok: false, error: 'Невалидна заявка' });
+    return json_({ ok: false, api: API, error: 'Невалидна заявка' });
   }
+  return json_(handle_(req));
+}
+
+function handleEncoded_(p, z) {
+  var txt;
+  try {
+    var bytes = Utilities.base64DecodeWebSafe(String(p));
+    txt = z === '1'
+      ? Utilities.ungzip(Utilities.newBlob(bytes, 'application/x-gzip')).getDataAsString('UTF-8')
+      : Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  } catch (err) {
+    return { ok: false, api: API, error: 'Невалидна заявка (не се разчита)' };
+  }
+  var req;
+  try { req = JSON.parse(txt); } catch (err) { return { ok: false, api: API, error: 'Невалидна заявка' }; }
+  return handle_(req);
+}
+
+/** Голяма заявка, пратена на части. Частите стоят 15 минути в кеша. */
+function part_(q) {
+  var id = String(q.u || '');
+  var i = Number(q.i), n = Number(q.n);
+  var d = String(q.d || '');
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(id) || !(n > 0 && n <= 3000) || !(i >= 0 && i < n) || d.length > MAX_PART) {
+    return { ok: false, api: API, error: 'Невалидна част от заявка' };
+  }
+  var cache = CacheService.getScriptCache();
+  cache.put('pk:' + id + ':' + i, d, 900);
+  if (i < n - 1) return { ok: true, api: API, part: i };
+
+  var keys = [];
+  for (var k = 0; k < n; k++) keys.push('pk:' + id + ':' + k);
+  var got = {};
+  for (var j = 0; j < keys.length; j += 100) {
+    var chunk = cache.getAll(keys.slice(j, j + 100));
+    for (var key in chunk) got[key] = chunk[key];
+  }
+  var missing = [];
+  for (var m = 0; m < keys.length; m++) if (got[keys[m]] == null) missing.push(m);
+  if (missing.length) return { ok: false, api: API, missing: missing, error: 'Липсват части от заявката. Опитайте пак.' };
+  var all = keys.map(function (key) { return got[key]; }).join('');
+  for (var r = 0; r < keys.length; r += 100) cache.removeAll(keys.slice(r, r + 100));
+  return handleEncoded_(all, q.z);
+}
+
+function handle_(req) {
   if (PASSWORD === 'СМЕНИ-МЕ') {
-    return json_({ ok: false, error: 'Сменете паролата в скрипта (ред PASSWORD) и го внедрете отново' });
+    return { ok: false, api: API, error: 'Сменете паролата в скрипта (ред PASSWORD) и го внедрете отново' };
   }
   if (!req || req.password !== PASSWORD) {
-    return json_({ ok: false, error: 'Грешна парола' });
+    return { ok: false, api: API, error: 'Грешна парола' };
   }
   try {
+    var res;
     switch (req.action) {
-      case 'ping': return json_(ping_());
-      case 'sync': return json_(sync_(req));
-      case 'putPhoto': return json_(putPhoto_(req));
-      case 'getPhoto': return json_(getPhoto_(req));
-      default: return json_({ ok: false, error: 'Непознато действие' });
+      case 'ping': res = ping_(); break;
+      case 'sync': res = sync_(req); break;
+      case 'putPhoto': res = putPhoto_(req); break;
+      case 'getPhoto': res = getPhoto_(req); break;
+      default: res = { ok: false, error: 'Непознато действие' };
     }
+    res.api = API;
+    return res;
   } catch (err) {
-    return json_({ ok: false, error: 'Сървърна грешка: ' + (err && err.message ? err.message : err) });
+    return { ok: false, api: API, error: 'Сървърна грешка: ' + (err && err.message ? err.message : err) };
   }
 }
 
@@ -60,6 +127,7 @@ function doPost(e) {
 function setup() {
   var meta = readMeta_();
   photosFolder_();
+  CacheService.getScriptCache().put('test', '1', 10);
   Logger.log('Готово. Папка: ' + rootFolder_().getUrl() + '  Обекти до момента: ' + meta.rev);
 }
 

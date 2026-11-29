@@ -284,7 +284,7 @@ const Photos = (() => {
     return el;
   }
   async function add(file) {
-    const blob = await resizeImage(file, 1600, 0.8);
+    const blob = await resizeImage(file, 1280, 0.72);
     const id = uid('p');
     await Store.putPhoto(id, blob, false);
     return id;

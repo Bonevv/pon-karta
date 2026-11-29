@@ -101,6 +101,7 @@ const App = (() => {
 
     $('#loading').remove();
     if (!Settings.get('onboarded')) Pages.onboarding();
+    Updater.auto();
   }
 
   return { boot, add, addFromNode };

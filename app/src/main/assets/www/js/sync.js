@@ -48,7 +48,7 @@ const Sync = (() => {
     return 'Грешка при връзката (' + err.replace(/^other:/, '') + ')';
   }
 
-  function nativeHttp(url, body, timeoutMs) {
+  function nativeGet(url, timeoutMs) {
     return new Promise((resolve, reject) => {
       const id = uid('h');
       const timer = setTimeout(() => {
@@ -56,21 +56,15 @@ const Sync = (() => {
         reject(new Error('Сървърът не отговори навреме. Опитайте пак.'));
       }, timeoutMs + 5000);
       pendingNative[id] = { resolve, reject, timer };
-      window.AndroidBridge.http(id, 'POST', url, body, timeoutMs);
+      window.AndroidBridge.http(id, 'GET', url, null, timeoutMs);
     });
   }
 
-  async function webHttp(url, body, timeoutMs) {
+  async function webGet(url, timeoutMs) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        body,
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        redirect: 'follow',
-        signal: ctrl ? ctrl.signal : undefined,
-      });
+      const res = await fetch(url, { method: 'GET', redirect: 'follow', signal: ctrl ? ctrl.signal : undefined });
       return { status: res.status, text: await res.text() };
     } catch (e) {
       if (e.name === 'AbortError') throw new Error('Сървърът не отговори навреме. Опитайте пак.');
@@ -81,15 +75,10 @@ const Sync = (() => {
     }
   }
 
-  async function call(action, payload, timeoutMs) {
-    const s = Settings.all();
-    const url = (s.syncUrl || '').trim();
-    const bad = urlProblem(url);
-    if (bad) throw new Error(bad);
-    timeoutMs = timeoutMs || 90000;
-    const body = JSON.stringify(Object.assign({}, payload, { action, password: s.syncPass || '' }));
+  /** Една GET заявка → разчетен отговор от скрипта */
+  async function getJson(url, timeoutMs) {
     const useNative = Native.has() && typeof window.AndroidBridge.http === 'function';
-    const res = useNative ? await nativeHttp(url, body, timeoutMs) : await webHttp(url, body, timeoutMs);
+    const res = useNative ? await nativeGet(url, timeoutMs) : await webGet(url, timeoutMs);
     const txt = res.text || '';
     let data;
     try { data = JSON.parse(txt); }
@@ -102,9 +91,70 @@ const Sync = (() => {
       if (/<html/i.test(txt)) throw new Error('Скриптът върна страница вместо данни (код ' + res.status + '). Проверете Deploy: Execute as „Me“, Who has access „Anyone“.');
       throw new Error('Неразбираем отговор от сървъра (код ' + res.status + ').');
     }
+    if (data && data.app && !data.api) {
+      throw new Error('Скриптът в Google е стара версия. Поставете новия Code.gs (запазете паролата си) и направете Deploy → Manage deployments → New version.');
+    }
+    return data;
+  }
+
+  // ------------------------------------------------------------ кодиране на заявката
+  function bytesToB64url(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
+  }
+
+  async function encode(obj) {
+    const json = JSON.stringify(obj);
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const stream = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
+        const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+        return { d: bytesToB64url(buf), z: '1' };
+      } catch (e) { /* ще пратим некомпресирано */ }
+    }
+    return { d: bytesToB64url(new TextEncoder().encode(json)), z: '0' };
+  }
+
+  const PART = 7000; // Google приема адреси до ~12 000 знака
+
+  /**
+   * Праща заявка към скрипта само с GET (пренасочването на Google не може да я развали).
+   * Голямата заявка се праща на части; последната част връща отговора.
+   */
+  async function call(action, payload, timeoutMs) {
+    const s = Settings.all();
+    const url = (s.syncUrl || '').trim();
+    const bad = urlProblem(url);
+    if (bad) throw new Error(bad);
+    timeoutMs = timeoutMs || 90000;
+    const sep = url.includes('?') ? '&' : '?';
+    const enc = await encode(Object.assign({}, payload, { action, password: s.syncPass || '' }));
+    let data;
+    if (enc.d.length <= PART) {
+      data = await getJson(`${url}${sep}z=${enc.z}&p=${encodeURIComponent(enc.d)}`, timeoutMs);
+    } else {
+      const id = uid('u');
+      const parts = [];
+      for (let i = 0; i < enc.d.length; i += PART) parts.push(enc.d.slice(i, i + PART));
+      const n = parts.length;
+      const sendPart = (i) => getJson(`${url}${sep}u=${id}&i=${i}&n=${n}&z=${enc.z}&d=${encodeURIComponent(parts[i])}`, timeoutMs);
+      for (let i = 0; i < n - 1; i++) {
+        const r = await sendPart(i);
+        if (!r.ok) throw new Error(r.error || 'Грешка при изпращане');
+        if (progressCb) progressCb(i + 1, n);
+      }
+      data = await sendPart(n - 1);
+      if (!data.ok && Array.isArray(data.missing) && data.missing.length) {
+        for (const i of data.missing) if (i < n - 1) await sendPart(i);
+        data = await sendPart(n - 1);
+      }
+    }
     if (!data.ok) throw new Error(data.error || 'Грешка на сървъра');
     return data;
   }
+
+  let progressCb = null;
 
   function clean(o) {
     const c = Object.assign({}, o);

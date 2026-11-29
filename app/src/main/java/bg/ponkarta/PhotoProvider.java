@@ -11,27 +11,38 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.List;
 
 /**
- * Малък доставчик на файлове: през него приложението за камера
- * записва направената снимка във временна папка на PON Карта.
+ * Малък доставчик на файлове от временната папка на приложението:
+ *   camera/ — тук приложението за камера записва направената снимка;
+ *   update/ — тук се сваля новата версия, за да я отвори инсталаторът на Android.
  */
 public class PhotoProvider extends ContentProvider {
+
+    private static final String[] DIRS = {"camera", "update"};
 
     static String authority(Context c) {
         return c.getPackageName() + ".photos";
     }
 
     static Uri uriFor(Context c, File f) {
-        return new Uri.Builder().scheme("content").authority(authority(c)).appendPath(f.getName()).build();
+        return uriFor(c, "camera", f.getName());
+    }
+
+    static Uri uriFor(Context c, String dir, String name) {
+        return new Uri.Builder().scheme("content").authority(authority(c)).appendPath(dir).appendPath(name).build();
     }
 
     private File fileFor(Uri uri) throws FileNotFoundException {
-        String name = uri.getLastPathSegment();
-        if (name == null || name.contains("/") || name.contains("..") || getContext() == null) {
-            throw new FileNotFoundException("Invalid uri");
-        }
-        return new File(new File(getContext().getCacheDir(), "camera"), name);
+        List<String> seg = uri.getPathSegments();
+        if (getContext() == null || seg == null || seg.isEmpty() || seg.size() > 2) throw new FileNotFoundException("Invalid uri");
+        String dir = seg.size() == 2 ? seg.get(0) : "camera";
+        String name = seg.get(seg.size() - 1);
+        boolean okDir = false;
+        for (String d : DIRS) if (d.equals(dir)) okDir = true;
+        if (!okDir || name == null || name.contains("/") || name.contains("..")) throw new FileNotFoundException("Invalid uri");
+        return new File(new File(getContext().getCacheDir(), dir), name);
     }
 
     @Override
@@ -70,6 +81,8 @@ public class PhotoProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String last = uri.getLastPathSegment();
+        if (last != null && last.endsWith(".apk")) return "application/vnd.android.package-archive";
         return "image/jpeg";
     }
 

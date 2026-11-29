@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
@@ -31,6 +32,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -58,6 +60,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 101;
     private static final int REQ_SAVE = 102;
     private static final int REQ_LOCATION = 103;
+    private static final int REQ_INSTALL_PERM = 104;
 
     private WebView web;
 
@@ -70,6 +73,7 @@ public class MainActivity extends Activity {
     private String geoOrigin;
 
     private byte[] pendingSave;
+    private File pendingInstall;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -254,6 +258,13 @@ public class MainActivity extends Activity {
             cameraLaunched = false;
             return;
         }
+        if (requestCode == REQ_INSTALL_PERM) {
+            File f = pendingInstall;
+            pendingInstall = null;
+            if (f != null && canInstall()) installApk(f);
+            else js("window.__updateDone && window.__updateDone(false, 'Не е разрешено инсталиране от PON Карта')");
+            return;
+        }
         if (requestCode == REQ_SAVE) {
             boolean ok = false;
             if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingSave != null) {
@@ -405,6 +416,94 @@ public class MainActivity extends Activity {
             }).start();
         }
 
+        /**
+         * Сваля новата версия (APK) и отваря инсталатора на Android.
+         * token е по желание — нужен е само ако хранилището в GitHub е частно.
+         */
+        @JavascriptInterface
+        public void downloadUpdate(final String url, final String token) {
+            new Thread(() -> {
+                String err = "";
+                File out = new File(new File(getCacheDir(), "update"), "pon-karta-update.apk");
+                try {
+                    File dir = out.getParentFile();
+                    //noinspection ResultOfMethodCallIgnored
+                    if (dir != null) dir.mkdirs();
+                    String u = url;
+                    boolean done = false;
+                    for (int hop = 0; hop < 8 && !done; hop++) {
+                        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+                        c.setInstanceFollowRedirects(false);
+                        c.setConnectTimeout(30000);
+                        c.setReadTimeout(120000);
+                        c.setRequestProperty("User-Agent", "PONKarta/" + BuildConfig.VERSION_NAME + " (Android)");
+                        if (u.startsWith("https://api.github.com/")) {
+                            c.setRequestProperty("Accept", "application/octet-stream");
+                            if (token != null && !token.trim().isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token.trim());
+                        }
+                        int st = c.getResponseCode();
+                        String loc = c.getHeaderField("Location");
+                        if (st >= 300 && st < 400 && loc != null) {
+                            u = new URL(new URL(u), loc).toString();
+                            c.disconnect();
+                            continue;
+                        }
+                        if (st != 200) {
+                            err = "GitHub отговори с код " + st;
+                            c.disconnect();
+                            break;
+                        }
+                        long total = c.getContentLengthLong();
+                        try (InputStream in = c.getInputStream(); OutputStream o = new FileOutputStream(out)) {
+                            byte[] buf = new byte[65536];
+                            long got = 0;
+                            int n, last = -1;
+                            while ((n = in.read(buf)) > 0) {
+                                o.write(buf, 0, n);
+                                got += n;
+                                if (total > 0) {
+                                    int pct = (int) (got * 100 / total);
+                                    if (pct / 10 != last) {
+                                        last = pct / 10;
+                                        js("window.__updateProgress && window.__updateProgress(" + pct + ")");
+                                    }
+                                }
+                            }
+                        }
+                        c.disconnect();
+                        done = true;
+                    }
+                    if (!done && err.isEmpty()) err = "Твърде много пренасочвания";
+                } catch (Exception e) {
+                    err = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                }
+                final String fErr = err;
+                runOnUiThread(() -> {
+                    if (!fErr.isEmpty()) {
+                        js("window.__updateDone && window.__updateDone(false, " + JSONObject.quote(fErr) + ")");
+                        return;
+                    }
+                    if (!canInstall()) {
+                        pendingInstall = out;
+                        toast("Разрешете инсталиране от PON Карта и се върнете назад");
+                        try {
+                            startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())), REQ_INSTALL_PERM);
+                        } catch (Exception e) {
+                            installApk(out);
+                        }
+                        return;
+                    }
+                    installApk(out);
+                });
+            }).start();
+        }
+
+        @JavascriptInterface
+        public int versionCode() {
+            return BuildConfig.VERSION_CODE;
+        }
+
         @JavascriptInterface
         public void print(final String title) {
             runOnUiThread(() -> {
@@ -429,6 +528,24 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void exitApp() {
             runOnUiThread(MainActivity.this::finish);
+        }
+    }
+
+    private boolean canInstall() {
+        if (Build.VERSION.SDK_INT < 26) return true;
+        return getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void installApk(File f) {
+        try {
+            Uri uri = PhotoProvider.uriFor(this, "update", f.getName());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            js("window.__updateDone && window.__updateDone(true, '')");
+        } catch (Exception e) {
+            js("window.__updateDone && window.__updateDone(false, " + JSONObject.quote("Инсталаторът не се отвори: " + e.getMessage()) + ")");
         }
     }
 
