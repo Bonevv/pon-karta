@@ -43,6 +43,11 @@ const Areas = (() => {
     const bar = $('#areas-bar');
     if (!bar) return;
     bar.innerHTML = '';
+    const only = currentOnly(Settings.get('layers'));
+    if (only.key !== '') {
+      bar.appendChild(h('button', { class: 'area-chip filter', title: 'Покажи всичко', onclick: () => setOnly('') },
+        `Само: ${only.label}`, h('span', { html: ICONS.close })));
+    }
     const list = Store.areas();
     list.forEach(a => {
       bar.appendChild(h('button', { class: 'area-chip', onclick: () => { UI.closeSheet(); MapView.goToArea(a); } }, a.name));

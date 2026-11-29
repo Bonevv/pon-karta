@@ -357,6 +357,8 @@ const Pages = (() => {
             h('button', { class: 'btn', html: ICONS.download + ' Архив със снимки', onclick: () => Export.backup(true) }),
             h('button', { class: 'btn', html: ICONS.upload + ' Внеси архив', onclick: () => Export.restore() }),
             h('button', { class: 'btn', onclick: () => Export.kml() }, 'Google Earth (KML)'),
+            Store.allRaw().some(o => String(o.id).startsWith('demo-') && !o.deleted)
+              ? h('button', { class: 'btn danger', onclick: deleteDemo }, 'Изтрий примерните данни (демо)') : null,
             h('button', { class: 'btn', onclick: () => Export.csvClients() }, 'Excel: клиенти'),
             h('button', { class: 'btn', onclick: () => Export.csvAll() }, 'Excel: всички обекти'))));
 
@@ -369,6 +371,16 @@ const Pages = (() => {
       }
     });
     return page;
+  }
+
+  async function deleteDemo() {
+    const list = Store.allRaw().filter(o => String(o.id).startsWith('demo-') && !o.deleted);
+    if (!list.length) return;
+    if (!(await confirmDialog(`Да изтрия ли ${list.length} примерни записа (демо мрежата)? Вашите истински данни не се пипат.`, 'Изтрий', true))) return;
+    list.forEach(o => Store.remove(o.id));
+    UI.closeSheet();
+    toast('Примерните данни са изтрити');
+    if (Sync.configured()) Sync.syncNow(false);
   }
 
   // ------------------------------------------------------------ полета
@@ -561,6 +573,15 @@ const Pages = (() => {
       list.appendChild(h('label', { class: 'check' }, r, h('span', null, label, sub ? h('small', { class: 'hint', style: { display: 'block' } }, sub) : null)));
     };
 
+    section('Покажи само');
+    const nowOnly = currentOnly(Settings.get('layers'));
+    const onlyRow = h('div', { class: 'only-row' });
+    ONLY_FILTERS.forEach(f => onlyRow.appendChild(h('button', {
+      class: 'chip' + (nowOnly.key === f.key ? ' on' : ''),
+      onclick: () => { setOnly(f.key); close(); layers(); },
+    }, f.label)));
+    list.appendChild(onlyRow);
+
     section('Карта');
     const tilesNow = Settings.get('tiles') || 'osm';
     Object.entries(TILE_SOURCES).forEach(([k, v]) => {
@@ -596,6 +617,7 @@ const Pages = (() => {
         l[k] = cb.checked;
         Settings.set('layers', l);
         MapView.render();
+        Areas.paintBar();
       });
       list.appendChild(h('label', { class: 'check' }, cb, h('span', { html: markerSvg(k), style: { width: '30px', display: 'flex', justifyContent: 'center' } }), TYPES[k].plural));
     });

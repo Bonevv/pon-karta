@@ -32,6 +32,9 @@ const Sync = (() => {
     if (!url) return 'Не е въведен адрес на скрипта.';
     if (/\s/.test(url)) return 'В адреса има интервал.';
     if (!/^https?:\/\//.test(url)) return 'Адресът трябва да започва с https://';
+    if (/script\.googleusercontent\.com/.test(url)) {
+      return 'Това е адресът след пренасочване (googleusercontent). Трябва адресът от Deploy → Manage deployments → Web app URL. Започва с https://script.google.com/macros/s/ и завършва на /exec.';
+    }
     if (/script\.google\.com/.test(url)) {
       if (/\/dev\/?$/.test(url)) return 'Това е тестовият адрес (/dev). Трябва адресът от Deploy, който завършва на /exec.';
       if (/\/edit/.test(url)) return 'Това е адресът на редактора. Трябва адресът от Deploy, който завършва на /exec.';

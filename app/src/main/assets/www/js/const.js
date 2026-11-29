@@ -113,6 +113,34 @@ const LINK_MODES = {
 const PON_COLORS = ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1', '#6D4C41', '#D81B60',
   '#3949AB', '#7CB342', '#F4511E', '#00897B', '#5E35B1', '#C0CA33', '#546E7A', '#FFB300'];
 
+/** Бърз филтър „Покажи само…“ */
+const ONLY_FILTERS = [
+  { key: '', label: 'Всичко', types: null },
+  { key: 'client', label: 'Клиенти', types: ['client'] },
+  { key: 'box', label: 'Кутии', types: ['box'] },
+  { key: 'closure', label: 'Муфи', types: ['closure'] },
+  { key: 'net', label: 'Без клиентите', types: ['box', 'closure', 'cabinet', 'odf', 'olt'] },
+  { key: 'cabinet', label: 'Шкафове', types: ['cabinet'] },
+  { key: 'olt', label: 'OLT и ODF', types: ['olt', 'odf'] },
+  { key: 'infra', label: 'Стълбове и шахти', types: ['pole', 'manhole', 'slack', 'other'] },
+];
+
+/** Кой филтър е включен в момента (по отметките на видовете) */
+function currentOnly(layers) {
+  const on = TYPE_ORDER.filter(t => layers[t] !== false);
+  if (on.length === TYPE_ORDER.length) return ONLY_FILTERS[0];
+  return ONLY_FILTERS.find(f => f.types && f.types.length === on.length && f.types.every(t => on.includes(t))) || { key: '?', label: `${on.length} вида`, types: on };
+}
+
+function setOnly(key) {
+  const f = ONLY_FILTERS.find(x => x.key === key) || ONLY_FILTERS[0];
+  const l = Object.assign({}, Settings.get('layers'));
+  TYPE_ORDER.forEach(t => { l[t] = !f.types || f.types.includes(t); });
+  Settings.set('layers', l);
+  MapView.render();
+  if (typeof Areas !== 'undefined') Areas.paintBar();
+}
+
 /** Източници за картата */
 const TILE_SOURCES = {
   osm: { label: 'OpenStreetMap', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, attr: '© OpenStreetMap' },

@@ -292,4 +292,21 @@ const Photos = (() => {
   return { blob, url, thumb, add };
 })();
 
-window.handleBack = () => UI.handleBack();
+window.handleBack = () => {
+  if (UI.handleBack()) return true;
+  // излизане от приложението: ако има непратени промени — питаме
+  if (typeof Sync !== 'undefined' && Sync.configured() && Store.dirty.size > 0 && !window.__exitAsked) {
+    window.__exitAsked = true;
+    const n = Store.dirty.size;
+    chooseDialog(`Има ${n} ${n === 1 ? 'непратена промяна' : 'непратени промени'}`, [
+      { label: 'Прати ги сега', sub: 'изчакайте да светне зелено облачето', value: 'sync' },
+      { label: 'Излез все пак', sub: 'ще се пратят при следващо отваряне с интернет', value: 'exit' },
+    ]).then(v => {
+      window.__exitAsked = false;
+      if (v === 'exit' && window.AndroidBridge && window.AndroidBridge.exitApp) window.AndroidBridge.exitApp();
+      else if (v === 'sync') Sync.syncNow(true);
+    });
+    return true;
+  }
+  return false;
+};

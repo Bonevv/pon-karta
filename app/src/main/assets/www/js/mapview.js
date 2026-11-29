@@ -8,6 +8,10 @@ const MapView = (() => {
   const markers = new Map();
   const lines = new Map();
   let selectedId = null;
+  const dots = new Map();          // клиенти като точки (при отдалечен изглед)
+  let dotLayer = null, dotRenderer = null;
+  const CLIENT_ICON_ZOOM = 17;     // от това приближение клиентите са иконки
+  let nodeInfo = null;             // кеш: свободни портове и връзка за всеки обект (смята се при промяна на данните)
   let mode = null;
   let me = null;
   let meMarker = null, meCircle = null;
@@ -30,12 +34,14 @@ const MapView = (() => {
 
     setTiles();
     setOverlays();
-    cableRenderer = L.canvas({ padding: 0.4, tolerance: 12 });
+    cableRenderer = L.svg({ padding: 0.1 });
     map.createPane('hl');
     map.getPane('hl').style.zIndex = 450;
     map.getPane('hl').style.pointerEvents = 'none';
-    hlRenderer = L.svg({ pane: 'hl', padding: 0.5 });
+    hlRenderer = L.svg({ pane: 'hl', padding: 0.1 });
     cableLayer = L.layerGroup().addTo(map);
+    dotRenderer = L.svg({ padding: 0.1 });
+    dotLayer = L.layerGroup().addTo(map);
     focusLayer = L.layerGroup().addTo(map);
     hlLayer = L.layerGroup().addTo(map);
     markerLayer = L.layerGroup().addTo(map);
@@ -47,6 +53,8 @@ const MapView = (() => {
       Settings.set('view', { lat: c.lat, lng: c.lng, zoom: map.getZoom() });
     }, 600));
     map.on('zoomend', updateLabels);
+    // показваме само маркерите около видимата част — картата се мести по-леко
+    map.on('moveend zoomend', debounce(renderMarkers, 60));
     map.on('click', onMapClick);
     updateLabels();
     startGps();
@@ -170,17 +178,47 @@ const MapView = (() => {
     el.hidden = false;
   }
 
-  function render() {
+  /** Маркерите: само тези около видимата част; клиентите — точки, докато картата е отдалечена */
+  function renderMarkers() {
     if (!map) return;
     const layers = Settings.get('layers');
+    const zoom = map.getZoom();
+    const asDots = zoom < CLIENT_ICON_ZOOM;
+    const view = map.getBounds().pad(0.5);
     const seen = new Set();
-    for (const n of Store.nodes()) {
+    const seenDots = new Set();
+    if (!nodeInfo) {
+      nodeInfo = new Map();
+      for (const n of Store.nodes()) {
+        const ps = TYPES[n.type] && TYPES[n.type].splitters && (n.splitters || []).length ? Model.portStats(n) : null;
+        nodeInfo.set(n.id, { n, ps, warn: Model.isNet(n) && !Model.isConnected(n) });
+      }
+    }
+    for (const info of nodeInfo.values()) {
+      const n = info.n;
       if (!layers[n.type]) continue;
       if (typeof n.lat !== 'number' || typeof n.lng !== 'number') continue;
-      seen.add(n.id);
-      const ps = TYPES[n.type] && TYPES[n.type].splitters && (n.splitters || []).length ? Model.portStats(n) : null;
-      const warn = Model.isNet(n) && !Model.isConnected(n);
       const sel = n.id === selectedId;
+      const warn = info.warn;
+      if (n.type === 'client' && asDots && !sel) {
+        seenDots.add(n.id);
+        const dsig = n.lat + '|' + n.lng + '|' + warn;
+        const d = dots.get(n.id);
+        if (d && d.sig === dsig) continue;
+        if (d) dotLayer.removeLayer(d.dot);
+        const id = n.id;
+        const dot = L.circleMarker([n.lat, n.lng], {
+          renderer: dotRenderer, radius: zoom >= 15 ? 5 : 3.5, weight: 1.5,
+          color: warn ? '#D50000' : '#FFFFFF', fillColor: TYPES.client.color, fillOpacity: 1,
+        });
+        dot.on('click', (e) => { L.DomEvent.stopPropagation(e); onMarkerClick(id); });
+        dot.addTo(dotLayer);
+        dots.set(id, { dot, sig: dsig });
+        continue;
+      }
+      if (!sel && !view.contains([n.lat, n.lng])) continue;
+      seen.add(n.id);
+      const ps = info.ps;
       const sig = [n.type, n.name, n.lat, n.lng, ps ? ps.free + '/' + ps.total : '', warn, sel].join('|');
       const cur = markers.get(n.id);
       if (cur && cur.sig === sig) continue;
@@ -201,6 +239,22 @@ const MapView = (() => {
     for (const [id, m] of markers) {
       if (!seen.has(id)) { markerLayer.removeLayer(m.marker); markers.delete(id); }
     }
+    for (const [id, d] of dots) {
+      if (!seenDots.has(id)) { dotLayer.removeLayer(d.dot); dots.delete(id); }
+    }
+    // радиусът на точките според приближението
+    if (asDots) {
+      const r = zoom >= 15 ? 5 : 3.5;
+      for (const d of dots.values()) if (d.dot.options.radius !== r) d.dot.setRadius(r);
+    }
+    applyFocusClasses();
+  }
+
+  function render() {
+    if (!map) return;
+    const layers = Settings.get('layers');
+    nodeInfo = null; // данните може да са се променили
+    renderMarkers();
 
     const seenC = new Set();
     const linkMode = Settings.get('links') || 'faded';
@@ -217,16 +271,18 @@ const MapView = (() => {
         const sig = JSON.stringify(pts) + JSON.stringify(st);
         const cur = lines.get(c.id);
         if (cur && cur.sig === sig) continue;
-        if (cur) cableLayer.removeLayer(cur.line);
+        if (cur) { cableLayer.removeLayer(cur.line); cableLayer.removeLayer(cur.hit); }
         const id = c.id;
-        const line = L.polyline(pts, Object.assign({ renderer: cableRenderer, interactive: true }, st));
-        line.on('click', (e) => { L.DomEvent.stopPropagation(e); onCableClick(id, e); });
+        const line = L.polyline(pts, Object.assign({ renderer: cableRenderer, interactive: false }, st));
+        const hit = L.polyline(pts, { renderer: cableRenderer, interactive: true, weight: 18, opacity: 0, color: '#000' });
+        hit.on('click', (e) => { L.DomEvent.stopPropagation(e); onCableClick(id, e); });
         line.addTo(cableLayer);
-        lines.set(id, { line, sig });
+        hit.addTo(cableLayer);
+        lines.set(id, { line, hit, sig });
       }
     }
     for (const [id, l] of lines) {
-      if (!seenC.has(id)) { cableLayer.removeLayer(l.line); lines.delete(id); }
+      if (!seenC.has(id)) { cableLayer.removeLayer(l.line); cableLayer.removeLayer(l.hit); lines.delete(id); }
     }
     paintLegend(linkMode);
     applyFocus();
@@ -250,6 +306,8 @@ const MapView = (() => {
     const n = selectedId ? Store.get(selectedId) : null;
     if (!n || !Model.isNet(n)) {
       cont.classList.remove('focus');
+      focusRel = null;
+      applyFocusClasses();
       return;
     }
     const rel = new Set([n.id]);
@@ -279,9 +337,21 @@ const MapView = (() => {
     }
     for (const c of up) draw(c, '#E53935', Math.max(3, cableWeight(c)), isDrop(c) ? '6 5' : null);
     cont.classList.add('focus');
+    focusRel = rel;
+    applyFocusClasses();
+  }
+
+  let focusRel = null;
+  function applyFocusClasses() {
+    const on = !!(selectedId && focusRel);
     for (const [id, m] of markers) {
       const el = m.marker.getElement();
-      if (el) el.classList.toggle('rel', rel.has(id));
+      if (el) el.classList.toggle('rel', on && focusRel.has(id));
+    }
+    for (const [id, d] of dots) {
+      const dim = on && !focusRel.has(id);
+      const op = dim ? 0.3 : 1;
+      if (d.dot.options.fillOpacity !== op) d.dot.setStyle({ fillOpacity: op, opacity: op });
     }
   }
 
