@@ -4,11 +4,15 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.GeolocationPermissions;
@@ -325,6 +329,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openUrl(final String url) {
             runOnUiThread(() -> openExternal(Uri.parse(url)));
+        }
+
+        @JavascriptInterface
+        public void print(final String title) {
+            runOnUiThread(() -> {
+                try {
+                    String name = (title == null || title.trim().isEmpty()) ? getString(R.string.app_name) : title.trim();
+                    PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                    PrintDocumentAdapter adapter = web.createPrintDocumentAdapter(name);
+                    pm.print(name, adapter, new PrintAttributes.Builder()
+                            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                            .build());
+                } catch (Exception e) {
+                    toast("Печатът не може да започне");
+                }
+            });
         }
 
         @JavascriptInterface

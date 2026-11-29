@@ -81,7 +81,8 @@ const Panels = (() => {
     }
     const olt = tr.olt;
     const tx = olt && olt.tx !== '' && olt.tx != null ? parseFloat(String(olt.tx).replace(',', '.')) : NaN;
-    const lossTxt = `Очаквано затихване ≈ ${fmtNum(tr.loss, 1)} dB` + (!isNaN(tx) ? ` · ниво при клиента ≈ ${fmtNum(tx - tr.loss, 1)} dBm` : '') +
+    const where = n.type === 'client' ? 'при клиента' : 'на входа';
+    const lossTxt = `Очаквано затихване ≈ ${fmtNum(tr.loss, 1)} dB` + (!isNaN(tx) ? ` · ниво ${where} ≈ ${fmtNum(tx - tr.loss, 1)} dBm` : '') +
       ` · общо ${fmtLen(tr.length)} оптика`;
     const status = tr.complete
       ? h('div', { class: 'alert ok' }, h('span', { class: 'grow' }, `Пълен път до ${Model.nodeLabel(olt)}, PON порт ${tr.oltPort}`))
@@ -285,6 +286,7 @@ const Panels = (() => {
       act(ICONS.camera, 'Снимка', () => Forms.quickPhoto(n.id)),
       act(ICONS.share, 'Сподели', () => Native.share(Model.nodeLabel(n),
         `${t.label} ${Model.nodeLabel(n)}\nhttps://www.google.com/maps/search/?api=1&query=${n.lat.toFixed(6)},${n.lng.toFixed(6)}`)),
+      act(ICONS.print, 'Печат', () => printNode(n.id)),
       act(ICONS.move, 'Премести', () => Forms.moveNode(n.id)),
       Model.isNet(n) ? act(ICONS.link, 'Кабел към…', () => Forms.newCableFrom(n.id)) : null,
       act(ICONS.del, 'Изтрий', () => Forms.deleteNode(n.id), 'danger'));
@@ -403,5 +405,32 @@ const Panels = (() => {
     return body;
   }
 
-  return { openNode, openCable, showClientList, nodeLi };
+  /** Отпечатва картата на обекта: данни, сплитери, клиенти, път до OLT */
+  function printNode(id) {
+    const n = Store.get(id);
+    if (!n) return;
+    const body = renderNode(id);
+    $$('.p-actions, .p-close, .btn', body).forEach(el => el.parentNode && el.parentNode.removeChild(el));
+    // списъкът с клиенти се печата като таблица отдолу
+    $$('.sec', body).forEach(sec => {
+      const t = sec.querySelector('.sec-title');
+      if (t && /^Клиенти след/.test(t.textContent) && sec.parentNode) sec.parentNode.removeChild(sec);
+    });
+    const clients = Model.downstreamClients(n.id);
+    let extra = '';
+    if (clients.length && n.type !== 'client') {
+      const fd = Store.config().fields.client;
+      extra = `<h2>Клиенти (${clients.length})</h2><table><thead><tr><th>№</th><th>Клиент</th><th>${esc(fd[0] || '')}</th><th>Взима от</th></tr></thead><tbody>` +
+        clients.map((c, i) => {
+          const feed = Model.feedCable(c);
+          const from = feed ? Store.get(feed.from) : null;
+          const src = feed ? Model.srcOf(feed, Model.mainFiber(feed)) : null;
+          return `<tr><td>${i + 1}</td><td>${esc(c.name)}</td><td>${esc((c.f || {})[fd[0]] || '')}</td><td>${esc(from ? Model.nodeLabel(from) + (src ? ', ' + Model.srcText(from, src) : '') : '')}</td></tr>`;
+        }).join('') + '</tbody></table>';
+    }
+    Printer.printHtml(`<div class="pr-meta">${esc(APP_NAME)} · ${esc(fmtDate(Date.now()))}</div>` + body.innerHTML + extra,
+      `${Model.typeDef(n).label} ${Model.nodeLabel(n)}`);
+  }
+
+  return { openNode, openCable, showClientList, nodeLi, printNode };
 })();

@@ -84,6 +84,32 @@ const DEFAULT_LAYERS = {
   pole: true, manhole: true, slack: true, other: true, cables: true, labels: true,
 };
 
+/** Допълнителни слоеве върху картата (безплатни, без регистрация) */
+const OVERLAYS = {
+  cadBuildings: {
+    label: 'Сгради',
+    url: 'https://inspire.cadastre.bg/arcgis/services/Building/MapServer/WMSServer',
+    layers: '0', minZoom: 16, opacity: 0.45,
+  },
+  cadParcels: {
+    label: 'Имоти (с номерата)',
+    url: 'https://inspire.cadastre.bg/arcgis/services/Cadastral_Parcel/MapServer/WMSServer',
+    layers: '0', minZoom: 15, opacity: 0.85,
+  },
+};
+
+/** Как да се показват кабелите */
+const LINK_MODES = {
+  faded:  { label: 'Бледи', sub: 'Кабелите са бледи, дроповете до клиентите не се виждат. Свързаното се осветява, като докоснете обект.' },
+  pon:    { label: 'По PON порт', sub: 'Всеки PON порт е в различен цвят. Дроповете не се виждат.' },
+  all:    { label: 'Всички', sub: 'Всички кабели, включително дроповете.' },
+  hidden: { label: 'Скрити', sub: 'Не се виждат кабели, освен свързаните с избрания обект.' },
+};
+
+/** Цветове за PON портовете */
+const PON_COLORS = ['#E53935', '#1E88E5', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1', '#6D4C41', '#D81B60',
+  '#3949AB', '#7CB342', '#F4511E', '#00897B', '#5E35B1', '#C0CA33', '#546E7A', '#FFB300'];
+
 /** Източници за картата */
 const TILE_SOURCES = {
   osm: { label: 'OpenStreetMap', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, attr: '© OpenStreetMap' },
@@ -124,6 +150,8 @@ const ICONS = {
   move: I('M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z'),
   eye: I('M12 4.5C7 4.5 2.7 7.6 1 12c1.7 4.4 6 7.5 11 7.5s9.3-3.1 11-7.5c-1.7-4.4-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'),
   cable: I('M20 5V4a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v1h-1v4a1 1 0 0 0 1 1h1v7a2 2 0 0 1-4 0V7a4 4 0 0 0-8 0v7H4a1 1 0 0 0-1 1v4h1v1a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-1h1v-4a1 1 0 0 0-1-1H7V7a2 2 0 0 1 4 0v10a4 4 0 0 0 8 0v-7h1a1 1 0 0 0 1-1V5h-1z'),
+  print: I('M19 8H5a3 3 0 0 0-3 3v6h4v4h12v-4h4v-6a3 3 0 0 0-3-3zm-3 11H8v-5h8v5zm3-7a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm-1-9H6v4h12V3z'),
+  area: I('M20.5 3l-.2.1L15 5.1 9 3 3.4 4.9a.5.5 0 0 0-.4.5v15.1a.5.5 0 0 0 .5.5l.2-.1L9 18.9l6 2.1 5.6-1.9a.5.5 0 0 0 .4-.5V3.5a.5.5 0 0 0-.5-.5zM15 19l-6-2.1V5l6 2.1V19z'),
   gps: I('M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z'),
 };
 

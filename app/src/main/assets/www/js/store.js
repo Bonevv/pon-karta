@@ -23,6 +23,8 @@ const Settings = (() => {
     tiles: 'osm',
     tileUrl: '',
     layers: Object.assign({}, DEFAULT_LAYERS),
+    overlays: {},
+    links: 'faded',
     view: null,
     onboarded: false,
   };
@@ -224,6 +226,8 @@ const Store = (() => {
     getRaw: (id) => objs.get(id) || null,
     nodes: () => Array.from(objs.values()).filter(o => o.kind === 'node' && !o.deleted),
     cables: () => Array.from(objs.values()).filter(o => o.kind === 'cable' && !o.deleted),
+    areas: () => Array.from(objs.values()).filter(o => o.kind === 'area' && !o.deleted)
+      .sort((a, b) => (a.order || 0) - (b.order || 0) || cmpName(a.name, b.name)),
     allRaw: () => Array.from(objs.values()),
     cablesFrom: (nodeId) => { if (!index) buildIndex(); return index.from.get(nodeId) || []; },
     cablesTo: (nodeId) => { if (!index) buildIndex(); return index.to.get(nodeId) || []; },

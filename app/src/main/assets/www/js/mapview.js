@@ -2,7 +2,9 @@
 /* Картата: маркери, кабели, GPS, режими за избор на място / обект / трасе */
 
 const MapView = (() => {
-  let map, tiles, markerLayer, cableLayer, hlLayer, tempLayer, meLayer, cableRenderer, hlRenderer;
+  let map, tiles, markerLayer, cableLayer, hlLayer, focusLayer, tempLayer, meLayer, cableRenderer, hlRenderer;
+  const overlayLayers = {};
+  let ponLegend = [];
   const markers = new Map();
   const lines = new Map();
   let selectedId = null;
@@ -27,12 +29,14 @@ const MapView = (() => {
     else map.setView([42.7, 25.3], 7); // България
 
     setTiles();
+    setOverlays();
     cableRenderer = L.canvas({ padding: 0.4, tolerance: 12 });
     map.createPane('hl');
     map.getPane('hl').style.zIndex = 450;
     map.getPane('hl').style.pointerEvents = 'none';
     hlRenderer = L.svg({ pane: 'hl', padding: 0.5 });
     cableLayer = L.layerGroup().addTo(map);
+    focusLayer = L.layerGroup().addTo(map);
     hlLayer = L.layerGroup().addTo(map);
     markerLayer = L.layerGroup().addTo(map);
     tempLayer = L.layerGroup().addTo(map);
@@ -66,6 +70,23 @@ const MapView = (() => {
     }).addTo(map);
   }
 
+  /** Слоеве от кадастъра върху картата */
+  function setOverlays() {
+    const on = Settings.get('overlays') || {};
+    for (const [key, def] of Object.entries(OVERLAYS)) {
+      if (on[key] && !overlayLayers[key]) {
+        overlayLayers[key] = L.tileLayer.wms(def.url, {
+          layers: def.layers, format: 'image/png', transparent: true, version: '1.3.0',
+          minZoom: def.minZoom, maxZoom: 21, tileSize: 512, zIndex: def.opacity < 0.6 ? 6 : 5, opacity: def.opacity || 0.9,
+          attribution: 'Кадастър © АГКК',
+        }).addTo(map);
+      } else if (!on[key] && overlayLayers[key]) {
+        map.removeLayer(overlayLayers[key]);
+        delete overlayLayers[key];
+      }
+    }
+  }
+
   function updateLabels() {
     const show = map.getZoom() >= LABEL_ZOOM && Settings.get('layers').labels;
     map.getContainer().classList.toggle('show-labels', !!show);
@@ -86,12 +107,67 @@ const MapView = (() => {
     });
   }
 
-  function cableStyle(c) {
+  function isDrop(c) {
     const to = Store.get(c.to);
-    const drop = to && to.type === 'client';
+    return !!(to && to.type === 'client');
+  }
+
+  function cableWeight(c) {
     const n = Number(c.fibers) || 1;
-    if (drop) return { color: '#2E7D32', weight: 2.5, opacity: 0.9, dashArray: '6 5' };
-    return { color: '#1565C0', weight: n >= 96 ? 6 : n >= 48 ? 5 : n >= 12 ? 4 : 3, opacity: 0.85 };
+    return n >= 96 ? 6 : n >= 48 ? 5 : n >= 12 ? 4 : 3;
+  }
+
+  /** Стил на кабела според режима. null = да не се рисува */
+  function cableStyle(c, mode, ponColors) {
+    const drop = isDrop(c);
+    if (mode === 'hidden') return null;
+    if (mode === 'all') {
+      if (drop) return { color: '#2E7D32', weight: 2.5, opacity: 0.9, dashArray: '6 5' };
+      return { color: '#1565C0', weight: cableWeight(c), opacity: 0.85 };
+    }
+    if (drop) return null;
+    if (mode === 'pon') {
+      const col = ponColors && ponColors.get(c.id);
+      return { color: col || '#90A4AE', weight: cableWeight(c), opacity: col ? 0.9 : 0.5 };
+    }
+    return { color: '#5B7FB0', weight: Math.max(2, cableWeight(c) - 1), opacity: 0.45 };
+  }
+
+  /** Цвят на всеки кабел според PON порта, от който идва сигналът */
+  function computePonColors() {
+    const byCable = new Map();
+    const ports = new Map();
+    for (const cl of Store.nodes()) {
+      if (cl.type !== 'client') continue;
+      const tr = Model.traceUp(cl.id);
+      if (!tr.olt || !tr.oltPort) continue;
+      const key = tr.olt.id + '|' + tr.oltPort;
+      if (!ports.has(key)) ports.set(key, { olt: tr.olt, port: tr.oltPort, color: PON_COLORS[ports.size % PON_COLORS.length], clients: 0 });
+      const info = ports.get(key);
+      info.clients++;
+      for (const st of tr.chain) {
+        if (!st.cable) continue;
+        const cur = byCable.get(st.cable.id);
+        if (!cur) byCable.set(st.cable.id, info.color);
+        else if (cur !== info.color) byCable.set(st.cable.id, '#37474F'); // няколко порта в един кабел
+      }
+    }
+    ponLegend = Array.from(ports.values());
+    return byCable;
+  }
+
+  function paintLegend(mode) {
+    const el = $('#legend');
+    if (!el) return;
+    if (mode !== 'pon' || !ponLegend.length) { el.hidden = true; return; }
+    el.innerHTML = '';
+    el.appendChild(h('div', { class: 'lg-title' }, 'PON портове'));
+    ponLegend.slice().sort((a, b) => cmpName(a.olt.name + a.port, b.olt.name + b.port)).forEach(p => {
+      el.appendChild(h('div', { class: 'lg-row' }, h('span', { class: 'lg-sw', style: { background: p.color } }),
+        `${p.olt.name || 'OLT'} ${p.port}`, h('small', null, ` · ${p.clients}`)));
+    });
+    el.appendChild(h('div', { class: 'lg-row' }, h('span', { class: 'lg-sw', style: { background: '#37474F' } }), 'няколко порта'));
+    el.hidden = false;
   }
 
   function render() {
@@ -127,14 +203,17 @@ const MapView = (() => {
     }
 
     const seenC = new Set();
-    if (layers.cables) {
+    const linkMode = Settings.get('links') || 'faded';
+    const ponColors = linkMode === 'pon' ? computePonColors() : null;
+    {
       for (const c of Store.cables()) {
         const pts = Model.cablePoints(c);
         if (!pts) continue;
         const to = Store.get(c.to), from = Store.get(c.from);
         if (!layers[to.type] && !layers[from.type]) continue;
+        const st = cableStyle(c, linkMode, ponColors);
+        if (!st) continue;
         seenC.add(c.id);
-        const st = cableStyle(c);
         const sig = JSON.stringify(pts) + JSON.stringify(st);
         const cur = lines.get(c.id);
         if (cur && cur.sig === sig) continue;
@@ -149,6 +228,8 @@ const MapView = (() => {
     for (const [id, l] of lines) {
       if (!seenC.has(id)) { cableLayer.removeLayer(l.line); lines.delete(id); }
     }
+    paintLegend(linkMode);
+    applyFocus();
     updateLabels();
   }
 
@@ -156,6 +237,52 @@ const MapView = (() => {
     if (selectedId === id) return;
     selectedId = id;
     render();
+  }
+
+  /**
+   * Осветява всичко, свързано с избрания обект:
+   * червено — пътят до OLT, синьо — какво захранва, зелено — дроповете до клиентите.
+   * Останалите обекти стават бледи.
+   */
+  function applyFocus() {
+    focusLayer.clearLayers();
+    const cont = map.getContainer();
+    const n = selectedId ? Store.get(selectedId) : null;
+    if (!n || !Model.isNet(n)) {
+      cont.classList.remove('focus');
+      return;
+    }
+    const rel = new Set([n.id]);
+    const up = [];
+    const tr = Model.traceUp(n.id);
+    tr.chain.forEach(st => { if (st.cable) up.push(st.cable); if (st.node) rel.add(st.node.id); });
+    const down = [];
+    const seen = new Set([n.id]);
+    const queue = [n.id];
+    while (queue.length && down.length < 5000) {
+      const id = queue.shift();
+      for (const c of Model.outgoing(id)) {
+        down.push(c);
+        const t = Store.get(c.to);
+        if (t && !seen.has(t.id)) { seen.add(t.id); rel.add(t.id); queue.push(t.id); }
+      }
+    }
+    const draw = (c, color, weight, dash) => {
+      const p = Model.cablePoints(c);
+      if (!p) return;
+      L.polyline(p, { color: '#FFFFFF', weight: weight + 4, opacity: 0.85, interactive: false, renderer: hlRenderer }).addTo(focusLayer);
+      L.polyline(p, { color, weight, opacity: 0.95, dashArray: dash || null, interactive: false, renderer: hlRenderer }).addTo(focusLayer);
+    };
+    for (const c of down) {
+      if (isDrop(c)) draw(c, '#2E7D32', 2.5, '6 5');
+      else draw(c, '#1E63D6', Math.max(3, cableWeight(c)), null);
+    }
+    for (const c of up) draw(c, '#E53935', Math.max(3, cableWeight(c)), isDrop(c) ? '6 5' : null);
+    cont.classList.add('focus');
+    for (const [id, m] of markers) {
+      const el = m.marker.getElement();
+      if (el) el.classList.toggle('rel', rel.has(id));
+    }
   }
 
   // ------------------------------------------------------------ осветяване на път
@@ -236,6 +363,20 @@ const MapView = (() => {
     const ns = Store.nodes();
     if (!ns.length) { toast('Още няма обекти на картата'); return; }
     map.fitBounds(L.latLngBounds(ns.map(n => [n.lat, n.lng])), { padding: [40, 40], maxZoom: 18 });
+  }
+
+  /** Отива до район: по граници (ако има) или по център и приближение */
+  function goToArea(a) {
+    if (a.bbox && a.bbox.length === 4) {
+      map.fitBounds([[a.bbox[0], a.bbox[1]], [a.bbox[2], a.bbox[3]]], { padding: [20, 20], maxZoom: 18 });
+    } else {
+      map.setView([a.lat, a.lng], a.zoom || 16);
+    }
+  }
+
+  function bounds() {
+    const b = map.getBounds();
+    return [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()];
   }
 
   function center() { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; }
@@ -419,8 +560,8 @@ const MapView = (() => {
   }
 
   return {
-    init, render, setTiles, select, highlight, highlightCables, clearHighlight,
-    flyTo, showNode, ensureVisible, fitAll, center, locate, placeMode, pickMode, routeMode,
+    init, render, setTiles, setOverlays, select, highlight, highlightCables, clearHighlight,
+    flyTo, showNode, ensureVisible, fitAll, center, goToArea, bounds, locate, placeMode, pickMode, routeMode,
     me: () => me,
     inMode: () => !!mode,
     map: () => map,

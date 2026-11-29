@@ -129,7 +129,7 @@ body.mode #fabs, body.mode #topbar { display: none; }
 .field { margin-bottom: 12px; }
 .field > label, .field-label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px 2px; }
 .input, .field input[type=text], .field input[type=number], .field input[type=url], .field input[type=password],
-.field input[type=tel], .field select, .field textarea {
+.field input[type=tel], .field input[type=search], .field select, .field textarea {
   width: 100%; padding: 12px; border: 1px solid #C9D2DE; border-radius: 10px; background: #fff; font-size: 16px; outline: none; }
 .field textarea { min-height: 80px; resize: vertical; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(21,101,192,.15); }
@@ -314,3 +314,56 @@ body.mode #fabs, body.mode #topbar { display: none; }
 
 /* иконки в списъци и заглавия */
 .p-icon svg.i, .choose-icon svg.i, .stat svg.i, .li svg.i { width: 26px; height: 26px; }
+
+/* ------------------------------------------------------------------ осветяване на избрания обект */
+.focus .mk:not(.rel):not(.selected) { opacity: .32; }
+.focus .mk.rel, .focus .mk.selected { opacity: 1; }
+
+/* легенда на PON портовете */
+#legend { position: fixed; left: 10px; bottom: calc(26px + var(--sheet-h)); z-index: 950; background: rgba(255,255,255,.95);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 8px 10px; max-height: 34vh; overflow-y: auto; font-size: 12.5px; min-width: 130px; }
+.lg-title { font-weight: 700; font-size: 12px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .03em; }
+.lg-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; white-space: nowrap; }
+.lg-row small { color: var(--muted); }
+.lg-sw { width: 18px; height: 5px; border-radius: 3px; flex: none; }
+body.mode #legend, body.mode #areas-bar { display: none !important; }
+
+/* ------------------------------------------------------------------ райони (бутони горе) */
+#areas-bar { position: fixed; top: 68px; left: 10px; right: 10px; z-index: 990; display: flex; gap: 6px; overflow-x: auto;
+  scrollbar-width: none; padding: 2px 0 6px; pointer-events: none; }
+#areas-bar::-webkit-scrollbar { display: none; }
+.area-chip { pointer-events: auto; flex: none; border: none; background: #fff; color: #1B2430; border-radius: 18px; padding: 7px 14px;
+  font-size: 14px; font-weight: 600; box-shadow: 0 1px 6px rgba(16,24,40,.22); display: inline-flex; align-items: center; gap: 4px; }
+.area-chip:active { background: #EEF2F7; }
+.area-chip.add { color: var(--brand); padding: 7px 10px; }
+.area-chip.add svg.i { width: 18px; height: 18px; }
+@media (min-width: 900px) {
+  #areas-bar { top: 16px; left: 432px; }
+}
+
+/* ------------------------------------------------------------------ печат */
+html.printing, body.printing { overflow: visible !important; height: auto !important; background: #fff !important; }
+body.printing > *:not(#print-area) { display: none !important; }
+#print-area { display: block; padding: 18px; color: #000; background: #fff; font-size: 12.5px; }
+#print-area h1 { font-size: 19px; margin: 0 0 4px; }
+#print-area h2 { font-size: 15px; margin: 16px 0 6px; }
+#print-area h2 small { font-weight: 400; color: #555; }
+#print-area table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
+#print-area th, #print-area td { border: 1px solid #9AA4B2; padding: 4px 6px; text-align: left; vertical-align: top; font-size: 11.5px; }
+#print-area th { background: #EEF2F7; }
+#print-area thead { display: table-header-group; }
+#print-area tr { page-break-inside: avoid; }
+#print-area .p-name { font-size: 20px; }
+#print-area .sec { page-break-inside: avoid; }
+.pr-meta { color: #555; font-size: 11.5px; margin-bottom: 10px; }
+.print-close { position: fixed; right: 14px; bottom: 14px; z-index: 3500; }
+body.printing-map #topbar, body.printing-map #fabs, body.printing-map #areas-bar, body.printing-map #sheet,
+body.printing-map #toast, body.printing-map .leaflet-control-zoom { display: none !important; }
+#print-map-head { position: fixed; top: 0; left: 0; right: 0; z-index: 1500; background: rgba(255,255,255,.94); padding: 8px 14px;
+  border-bottom: 1px solid #C9D2DE; }
+#print-map-head .print-close { position: absolute; right: 10px; top: 8px; bottom: auto; }
+.pm-title { font-size: 18px; font-weight: 700; padding-right: 170px; }
+.pm-meta { font-size: 12px; color: #555; }
+@media print {
+  .print-close { display: none !important; }
+}

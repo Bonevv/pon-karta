@@ -153,6 +153,27 @@ function chooseDialog(title, items) {
   });
 }
 
+/** Диалог с поле за текст. Връща Promise<string|null> */
+function promptDialog(title, value, okLabel, hint) {
+  return new Promise(resolve => {
+    const inp = h('input', { class: 'input', type: 'text', value: value || '' });
+    const close = (v) => { UI.popBack(back); wrap.remove(); resolve(v); };
+    const back = () => close(null);
+    const ok = () => { const v = inp.value.trim(); if (v) close(v); else inp.focus(); };
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+    const wrap = h('div', { class: 'dialog-wrap', onclick: (e) => { if (e.target === wrap) close(null); } },
+      h('div', { class: 'dialog' },
+        h('div', { class: 'dialog-title' }, title),
+        h('div', { style: { padding: '4px 18px 0' } }, inp, hint ? h('div', { class: 'hint', style: { marginTop: '6px' } }, hint) : null),
+        h('div', { class: 'dialog-btns' },
+          h('button', { class: 'btn', onclick: () => close(null) }, 'Отказ'),
+          h('button', { class: 'btn primary', onclick: ok }, okLabel || 'Запази'))));
+    document.body.appendChild(wrap);
+    UI.pushBack(back);
+    setTimeout(() => { inp.focus(); inp.select(); }, 60);
+  });
+}
+
 // ---------------------------------------------------------------- файлове
 
 function blobToBase64(blob) {
@@ -206,6 +227,11 @@ const Native = {
   open(url) {
     if (Native.has()) window.AndroidBridge.openUrl(url);
     else window.open(url, '_blank');
+  },
+  print(title) {
+    if (Native.has() && window.AndroidBridge.print) { window.AndroidBridge.print(title || APP_NAME); return true; }
+    window.print();
+    return false;
   },
   version() {
     try { return Native.has() ? window.AndroidBridge.version() : 'уеб'; } catch (e) { return '?'; }

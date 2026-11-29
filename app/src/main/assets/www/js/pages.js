@@ -44,8 +44,51 @@ const Pages = (() => {
       const typeF = TYPES[filter] ? filter : null;
       const list = Model.search(q, typeF).filter(r => TYPES[filter] || !filter ? true : special(r.node));
       results.innerHTML = '';
+      // райони и места
+      const nq = norm(q);
+      if (nq.length >= 2 && !filter) {
+        const areas = Store.areas().filter(a => norm(a.name).includes(nq));
+        const pcard = h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'Места'));
+        const pul = h('ul', { class: 'list' });
+        areas.forEach(a => pul.appendChild(h('li', { class: 'li', onclick: () => { page.close(true); MapView.goToArea(a); } },
+          h('span', { html: ICONS.area, style: { color: '#1565C0' } }),
+          h('div', { class: 'grow' }, h('div', { class: 't1' }, a.name), h('div', { class: 't2' }, 'район')), h('span', { class: 'arrow' }, '›'))));
+        pcard.appendChild(pul);
+        const geoOut = h('ul', { class: 'list' });
+        const geoBtn = h('button', { class: 'btn small', html: ICONS.gps + ` Търси „${esc(q.trim())}“ на картата` });
+        geoBtn.addEventListener('click', async () => {
+          geoBtn.disabled = true;
+          geoOut.innerHTML = '';
+          try {
+            const res = await Areas.geocode(q.trim());
+            if (!res.length) geoOut.appendChild(h('li', { class: 'li hint' }, 'Нищо не намерих.'));
+            res.forEach(r => {
+              const go = () => {
+                page.close(true);
+                const b = Areas.bboxOf(r);
+                if (b) MapView.map().fitBounds([[b[0], b[1]], [b[2], b[3]]], { maxZoom: 18 });
+                else MapView.map().setView([Number(r.lat), Number(r.lon)], 17);
+              };
+              geoOut.appendChild(h('li', { class: 'li' },
+                h('div', { class: 'grow', onclick: go }, h('div', { class: 't1' }, Areas.placeLabel(r)), h('div', { class: 't2' }, Areas.placeSub(r))),
+                h('button', {
+                  class: 'btn small', onclick: async () => {
+                    const name = await promptDialog('Име на района', Areas.placeLabel(r), 'Добави');
+                    if (name) { Areas.save({ name, lat: Number(r.lat), lng: Number(r.lon), zoom: 15, bbox: Areas.bboxOf(r) }); toast(`Районът „${name}“ е добавен`); }
+                  }
+                }, '+ район')));
+            });
+          } catch (err) {
+            if (err.name !== 'AbortError') geoOut.appendChild(h('li', { class: 'li hint' }, 'Няма връзка с търсачката.'));
+          }
+          geoBtn.disabled = false;
+        });
+        pcard.appendChild(geoBtn);
+        pcard.appendChild(geoOut);
+        results.appendChild(pcard);
+      }
       const card = h('div', { class: 'card' });
-      card.appendChild(h('div', { class: 'hint' }, list.length ? `Намерени: ${list.length}` : 'Няма намерени обекти'));
+      card.appendChild(h('div', { class: 'hint' }, list.length ? `Намерени обекти: ${list.length}` : 'Няма намерени обекти'));
       const ul = h('ul', { class: 'list' });
       list.slice(0, limit).forEach(r => {
         const n = r.node;
@@ -394,25 +437,26 @@ const Pages = (() => {
   function onboarding() {
     const name = h('input', { type: 'text', placeholder: 'напр. Иван', value: Settings.get('userName') || '' });
     const page = UI.openPage({
-      title: 'Добре дошли',
+      title: 'Здравейте',
       body: () => h('div', null,
         h('div', { class: 'card' },
           h('div', { class: 'logo-big' }, h('img', { src: 'img/icon.svg', alt: '' }), h('div', { class: 'nm' }, APP_NAME)),
-          h('p', { class: 'hint', style: { textAlign: 'center', fontSize: '15px' } }, 'Картата на вашата оптична мрежа — кутии, муфи, сплитери и клиенти, винаги в джоба.')),
+          h('p', { class: 'hint', style: { textAlign: 'center', fontSize: '15px' } },
+            'Тук си държим мрежата: къде са кутиите и муфите, кой клиент откъде взима и кои портове са свободни.')),
         h('div', { class: 'card' },
-          field('Как се казвате?', name, 'Ще се вижда кой колега какво е въвел.')),
+          field('Как се казвате?', name, 'Пише се до всяка промяна, за да се знае кой какво е въвел.')),
         h('div', { class: 'card help', html: `
-          <h3 style="margin-top:0">Как се работи — накратко</h3>
+          <h3 style="margin-top:0">Как започваме</h3>
           <ol>
-            <li>Натиснете синия бутон <b>+</b> и изберете какво добавяте (OLT, муфа, кутия, клиент…).</li>
-            <li>Поставете го на картата — с кръстчето или с <b>GPS</b>.</li>
-            <li>В „Откъде взима“ изберете от коя кутия/муфа идва сигналът и към кой порт.</li>
-            <li>Докоснете обект на картата, за да видите кой взима от него и пътя до OLT.</li>
+            <li>Натиснете синия плюс долу вдясно и изберете какво добавяте.</li>
+            <li>Местете картата, докато кръстчето застане на мястото, и натиснете „Тук“. Ако сте точно там, натиснете GPS.</li>
+            <li>В „Откъде взима“ изберете кутията или муфата, от която идва сигналът.</li>
           </ol>
-          <p>За работа в екип настройте синхронизацията с Google Drive: Меню → Настройки.</p>` })),
+          <p>Докоснете нещо на картата и ще видите всичко за него.</p>
+          <p>Ако работите няколко души, настройте синхронизацията от Меню, Настройки.</p>` })),
       foot: h('div', { class: 'page-foot' },
-        h('button', { class: 'btn', onclick: () => { finish(); settings(); } }, 'Настрой синхронизация'),
-        h('button', { class: 'btn primary', onclick: () => finish() }, 'Започни')),
+        h('button', { class: 'btn', onclick: () => { finish(); settings(); } }, 'Синхронизация'),
+        h('button', { class: 'btn primary', onclick: () => finish() }, 'Започваме')),
     });
     function finish() {
       Settings.set('userName', name.value.trim());
@@ -425,25 +469,34 @@ const Pages = (() => {
   async function menu() {
     const v = await chooseDialog(APP_NAME, [
       { label: 'Търсене', icon: ICONS.search, value: 'search' },
-      { label: 'Статистика и последни промени', icon: ICONS.stats, value: 'stats' },
-      { label: 'Синхронизирай сега', icon: ICONS.sync, value: 'sync', sub: Sync.configured() ? `Последно: ${fmtAgo(Sync.state.lastSync)}` : 'не е настроена' },
-      { label: 'Покажи всички обекти', icon: ICONS.eye, value: 'fit' },
+      { label: 'Райони', icon: ICONS.area, value: 'areas', sub: 'Средец, селата и т.н.' },
+      { label: 'Справки и списъци', icon: ICONS.list, value: 'reports', sub: 'клиенти по улица, по кутия, по порт' },
+      { label: 'Печат на картата', icon: ICONS.print, value: 'printmap' },
+      { label: 'Статистика', icon: ICONS.stats, value: 'stats' },
+      { label: 'Синхронизирай сега', icon: ICONS.sync, value: 'sync', sub: Sync.configured() ? `последно ${fmtAgo(Sync.state.lastSync)}` : 'не е настроена' },
+      { label: 'Покажи цялата мрежа', icon: ICONS.eye, value: 'fit' },
       { label: 'Настройки', icon: ICONS.settings, value: 'settings' },
-      { label: 'Експорт (Excel, Google Earth, архив)', icon: ICONS.download, value: 'export' },
+      { label: 'Експорт и архив', icon: ICONS.download, value: 'export' },
       { label: 'Помощ', icon: ICONS.help, value: 'help' },
     ]);
     if (v === 'search') search();
+    else if (v === 'areas') Areas.manage();
+    else if (v === 'reports') Reports.open();
+    else if (v === 'printmap') {
+      const t = await promptDialog('Заглавие на листа', 'Мрежа', 'Печат', 'Ще се отпечата това, което се вижда на картата. Може да го запишете и като PDF.');
+      if (t) Printer.printMap(t);
+    }
     else if (v === 'stats') stats();
     else if (v === 'sync') Sync.syncNow(true);
     else if (v === 'fit') MapView.fitAll();
     else if (v === 'settings') settings();
     else if (v === 'export') {
       const e = await chooseDialog('Експорт', [
-        { label: 'Excel: клиенти', value: 'csvc', sub: 'с кутия, порт и OLT порт' },
+        { label: 'Excel: клиенти', value: 'csvc', sub: 'с кутия, порт и PON порт' },
         { label: 'Excel: всички обекти', value: 'csva' },
-        { label: 'Google Earth / Google My Maps (KML)', value: 'kml' },
-        { label: 'Архив (за възстановяване)', value: 'bak' },
-        { label: 'Архив със снимки', value: 'bakp' },
+        { label: 'Google Earth (KML)', value: 'kml' },
+        { label: 'Архив', value: 'bak', sub: 'за възстановяване' },
+        { label: 'Архив със снимките', value: 'bakp' },
         { label: 'Внеси архив', value: 'imp' },
       ]);
       if (e === 'csvc') Export.csvClients();
@@ -457,24 +510,67 @@ const Pages = (() => {
   }
 
   function layers() {
-    const L0 = Settings.get('layers');
     const close = () => { UI.popBack(close); wrap.remove(); };
-    const list = h('div', { class: 'choose-list', style: { padding: '0 16px' } });
-    const item = (key, label, icon) => {
-      const cb = h('input', { type: 'checkbox', checked: L0[key] !== false });
+    const list = h('div', { class: 'choose-list', style: { padding: '0 16px 6px' } });
+    const section = (t, hint) => {
+      list.appendChild(h('div', { class: 'choose-group', style: { paddingLeft: 0 } }, t));
+      if (hint) list.appendChild(h('div', { class: 'hint', style: { margin: '-2px 0 4px' } }, hint));
+    };
+    const radio = (name, value, current, label, sub, onPick) => {
+      const r = h('input', { type: 'radio', name, checked: value === current });
+      r.addEventListener('change', () => { if (r.checked) onPick(value); });
+      list.appendChild(h('label', { class: 'check' }, r, h('span', null, label, sub ? h('small', { class: 'hint', style: { display: 'block' } }, sub) : null)));
+    };
+
+    section('Карта');
+    const tilesNow = Settings.get('tiles') || 'osm';
+    Object.entries(TILE_SOURCES).forEach(([k, v]) => {
+      if (k === 'custom' && tilesNow !== 'custom') return;
+      radio('tiles', k, tilesNow, v.label, null, (val) => { Settings.set('tiles', val); MapView.setTiles(); });
+    });
+
+    section('Кадастър', 'Безплатно, от АГКК. Вижда се, като приближите. За някои места още няма данни.');
+    Object.entries(OVERLAYS).forEach(([k, def]) => {
+      const cb = h('input', { type: 'checkbox', checked: !!(Settings.get('overlays') || {})[k] });
+      cb.addEventListener('change', () => {
+        const o = Object.assign({}, Settings.get('overlays') || {});
+        o[k] = cb.checked;
+        Settings.set('overlays', o);
+        MapView.setOverlays();
+        if (cb.checked && MapView.map().getZoom() < def.minZoom) toast('Приближете картата, за да се види');
+      });
+      list.appendChild(h('label', { class: 'check' }, cb, def.label));
+    });
+
+    section('Кабели');
+    const linksNow = Settings.get('links') || 'faded';
+    Object.entries(LINK_MODES).forEach(([k, v]) => {
+      radio('links', k, linksNow, v.label, v.sub, (val) => { Settings.set('links', val); MapView.render(); });
+    });
+
+    section('Обекти');
+    const L0 = Settings.get('layers');
+    TYPE_ORDER.forEach(k => {
+      const cb = h('input', { type: 'checkbox', checked: L0[k] !== false });
       cb.addEventListener('change', () => {
         const l = Object.assign({}, Settings.get('layers'));
-        l[key] = cb.checked;
+        l[k] = cb.checked;
         Settings.set('layers', l);
         MapView.render();
       });
-      list.appendChild(h('label', { class: 'check' }, cb, icon ? h('span', { html: icon, style: { width: '30px', display: 'flex', justifyContent: 'center' } }) : null, label));
-    };
-    TYPE_ORDER.forEach(k => item(k, TYPES[k].plural, markerSvg(k)));
-    item('cables', 'Кабели', ICONS.cable);
-    item('labels', 'Имена (при близко приближение)', null);
+      list.appendChild(h('label', { class: 'check' }, cb, h('span', { html: markerSvg(k), style: { width: '30px', display: 'flex', justifyContent: 'center' } }), TYPES[k].plural));
+    });
+    const lb = h('input', { type: 'checkbox', checked: L0.labels !== false });
+    lb.addEventListener('change', () => {
+      const l = Object.assign({}, Settings.get('layers'));
+      l.labels = lb.checked;
+      Settings.set('layers', l);
+      MapView.updateLabels();
+    });
+    list.appendChild(h('label', { class: 'check' }, lb, 'Имената на обектите (като приближите)'));
+
     const wrap = h('div', { class: 'dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
-      h('div', { class: 'dialog' }, h('div', { class: 'dialog-title' }, 'Какво да се вижда на картата'), list,
+      h('div', { class: 'dialog' }, h('div', { class: 'dialog-title' }, 'Какво да се вижда'), list,
         h('div', { class: 'dialog-btns' }, h('button', { class: 'btn primary', onclick: close }, 'Готово'))));
     document.body.appendChild(wrap);
     UI.pushBack(close);
@@ -523,6 +619,11 @@ const Export = (() => {
     return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   function csv(rows) { return '﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n'); }
+
+  async function saveCsv(name, rows) {
+    const ok = await Native.saveText(`${name}_${stamp()}.csv`, 'text/csv', csv(rows));
+    if (ok) toast('Записано. Отваря се с Excel.');
+  }
   function num(n, d) { return String(Number(n).toFixed(d)).replace('.', ','); }
 
   async function csvClients() {
@@ -607,51 +708,66 @@ const Export = (() => {
     if (ok) toast('KML файлът е записан ✓');
   }
 
-  return { backup, restore, csvClients, csvAll, kml };
+  return { backup, restore, csvClients, csvAll, kml, saveCsv };
 })();
 
 const HELP_HTML = `
-<h3 style="margin-top:0">Основни неща</h3>
+<h3 style="margin-top:0">Накратко</h3>
+<p>Синият плюс долу вдясно добавя нещо ново. Докоснете обект на картата, за да видите всичко за него. Докоснете линия, за да видите кабела.</p>
+<p>Числото върху кутия или муфа показва колко порта са свободни. Ако е червено, кутията е пълна. Обект с червена рамка още няма въведено откъде взима.</p>
+
+<h3>Как да не се объркваме с линиите</h3>
+<p>Като докоснете кутия, муфа или клиент, се осветява само свързаното с тях:</p>
 <ul>
-  <li><b>Синият бутон +</b> добавя обект: OLT, ODF, шкаф, муфа, кутия, клиент, стълб, шахта, резерв, друго.</li>
-  <li>Мястото се избира с <b>кръстчето</b> в средата на картата или с бутона <b>GPS</b> (вашата позиция).</li>
-  <li><b>Докоснете обект</b> на картата, за да видите всичко за него. Докоснете <b>линия</b>, за да видите кабела.</li>
-  <li>Числото върху кутия/муфа е броят на <b>свободните портове</b> (червено = пълна).</li>
-  <li>Обект с <b>червена рамка</b> няма указано откъде взима сигнал.</li>
+  <li>червено е пътят нагоре до OLT,</li>
+  <li>синьо е това, което захранва надолу,</li>
+  <li>зелено са дроповете до клиентите.</li>
 </ul>
+<p>Другите обекти избледняват. От бутона със слоевете (над бутона за GPS) може да изберете кабелите да са бледи, оцветени по PON порт, всички или скрити.</p>
 
-<h3>Връзки — от просто към подробно</h3>
+<h3>Райони</h3>
+<p>Горе под търсачката има бутони с районите, например „гр. Средец“. Едно докосване и отивате там. Нов район добавяте с плюса до тях. Може да го потърсите по име или да запишете това, което се вижда в момента. Районите са общи за всички.</p>
+
+<h3>Откъде взима</h3>
+<p>Може да се попълни малко или много, според това колко знаете.</p>
 <ol>
-  <li><b>Най-просто:</b> в „Откъде взима“ изберете кутията/муфата. Това стига, за да се знае кой от къде взима.</li>
-  <li><b>По-подробно:</b> „Свързан към“ — изход на сплитер (напр. С1 1:8, изход 3), PON порт на OLT, или заварка към влакно на входящия кабел.</li>
-  <li><b>Най-подробно:</b> „Кабел и влакно“ — брой влакна и кое влакно се използва (с цвета). От панела на кабела → „Влакна“ се описват всички влакна; „Свържи по ред“ свързва много наведнъж.</li>
+  <li>Най-малкото: изберете кутията или муфата, от която идва. Това стига, за да се знае кой от къде взима.</li>
+  <li>Повече: в „Свързан към“ изберете изхода на сплитера, PON порта на OLT или влакното от входящия кабел.</li>
+  <li>Най-подробно: в „Кабел и влакно“ пишете колко влакна има кабелът и кое се ползва. От кабела, бутон „Влакна“, може да опишете всички. „Свържи по ред“ ги нарежда наведнъж.</li>
 </ol>
-<p>Колкото повече е попълнено, толкова по-точно се показва пътят клиент → кутия → муфа → OLT порт и очакваното затихване.</p>
+<p>Колкото повече е попълнено, толкова по-точно се вижда пътят до OLT и затихването.</p>
 
-<h3>Бързо добавяне на клиенти</h3>
-<p>Отворете кутията и натиснете <b>„Нов клиент“</b> или директно <b>свободен порт</b> на сплитера — клиентът се свързва автоматично към него.</p>
+<h3>Клиент от кутия</h3>
+<p>Отворете кутията и натиснете „Нов клиент“. Или направо натиснете свободен порт на сплитера. Клиентът се връзва към него сам.</p>
 
 <h3>Сплитери</h3>
-<p>В „Редактирай“ на кутия/муфа → „Сплитери“ → „+ Сплитер“. Поддържат се 1:2 до 1:64 и несиметрични (5/95, 10/90 … 40/60). Може и сплитер след сплитер: за вход изберете изход на първия.</p>
+<p>„Редактирай“ на кутията или муфата, после „Сплитер“. Има от 1:2 до 1:64 и неравни от 5/95 до 40/60. Ако е сплитер след сплитер, за вход на втория изберете изход на първия.</p>
 
 <h3>Кабели и трасета</h3>
-<ul>
-  <li>Кабелите се създават автоматично от „Откъде взима“. Допълнителен кабел: обект → „Кабел към…“.</li>
-  <li><b>Трасе:</b> кабел → „Трасе“ → докосвайте картата по пътя. Точките се прилепват към стълбове и шахти.</li>
-  <li>Кабел → долу виждате <b>кои клиенти остават без сигнал</b>, ако се прекъсне.</li>
-</ul>
+<p>Кабелът се прави сам, когато изберете откъде взима нещо. Ако трябва допълнителен, от обекта натиснете „Кабел към…“.</p>
+<p>За да начертаете откъде минава кабелът: докоснете го, натиснете „Трасе“ и чукайте по картата по пътя му. Точките залепват за стълбовете и шахтите.</p>
+<p>Долу в кабела пише кои клиенти остават без сигнал, ако се скъса.</p>
 
-<h3 id="help-sync">Синхронизация с Google Drive (за екипа)</h3>
+<h3>Справки и печат</h3>
+<p>От менюто, „Справки и списъци“. Избирате какво (клиенти, кутии, кабели), къде (район или това, което се вижда) и как да се групира (по улица, по кутия, по PON порт). Списъкът се вади в Excel или се печата. При печат може да изберете „Запази като PDF“.</p>
+<p>„Печат на картата“ отпечатва това, което се вижда на екрана.</p>
+
+<h3>Кадастър</h3>
+<p>От слоевете може да включите сградите и имотите от кадастъра. Безплатно е и идва направо от АГКК. Вижда се, като приближите. За някои места, например Средец, в тази услуга още няма данни.</p>
+
+<h3 id="help-sync">Работа в екип (Google Drive)</h3>
+<p>Прави се веднъж, от един човек:</p>
 <ol>
-  <li>Влезте в Google акаунта, в чийто Drive ще се пазят данните (добре е да е фирмен).</li>
-  <li>Отворете <b>script.google.com</b> → „Нов проект“.</li>
-  <li>Изтрийте всичко и поставете съдържанието на файла <b>Code.gs</b> (в папка google-apps-script на проекта).</li>
-  <li>Сменете паролата на реда <b>PASSWORD</b> и запазете.</li>
-  <li>„Внедряване“ → „Ново внедряване“ → вид „Уеб приложение“ → Изпълнявай като: <b>Аз</b>; Кой има достъп: <b>Всеки</b> → „Внедряване“ → разрешете достъпа.</li>
-  <li>Копирайте адреса (завършва на <b>/exec</b>) и го поставете тук в Настройки заедно с паролата. Същото на всеки телефон.</li>
+  <li>Влезте в Google акаунта, в който ще стоят данните. По-добре да е отделен, фирмен.</li>
+  <li>Отворете script.google.com и натиснете „Нов проект“.</li>
+  <li>Изтрийте каквото има и поставете файла Code.gs (от папката google-apps-script).</li>
+  <li>На реда с PASSWORD сменете паролата и запазете.</li>
+  <li>„Внедряване“, „Ново внедряване“, вид „Уеб приложение“. Изпълнявай като: Аз. Кой има достъп: Всеки. После разрешете достъпа.</li>
+  <li>Копирайте адреса, който завършва на /exec.</li>
 </ol>
-<p>Данните са в папка „PON Карта“ в Drive, снимките — в „PON Карта/Снимки“. Приложението работи и без интернет; промените се пращат, когато има връзка. Ако двама променят един и същ обект, печели по-новата промяна.</p>
+<p>На всеки телефон: Меню, Настройки, Синхронизация. Поставяте адреса и паролата и натискате „Синхронизирай“.</p>
+<p>Данните стоят в папка „PON Карта“ в Drive, снимките в „PON Карта/Снимки“. Приложението работи и без интернет. Каквото сте въвели, се праща, когато има връзка. Ако двама пипнат едно и също, остава по-новото.</p>
 
 <h3>Експорт</h3>
-<p>Меню → Експорт: таблица за Excel (клиенти или всички обекти), KML за Google Earth / Google My Maps, и архив за възстановяване. При запис можете да изберете Google Drive.</p>
+<p>От менюто, „Експорт и архив“: таблица за Excel, файл за Google Earth и архив, от който всичко може да се върне. При запис може да изберете Google Drive.</p>
 `;

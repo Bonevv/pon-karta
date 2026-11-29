@@ -84,8 +84,10 @@ const App = (() => {
     $('#btn-locate').addEventListener('click', () => MapView.locate());
     $('#btn-add').addEventListener('click', add);
 
+    Areas.paintBar();
     Store.onChange(() => {
       MapView.render();
+      Areas.paintBar();
       UI.refreshSheet();
       UI.refreshPages();
     });
