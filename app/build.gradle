@@ -1,0 +1,57 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Номерът на версията идва автоматично от GitHub (всяко сглобяване = нова версия),
+// за да може новото приложение да се инсталира върху старото без да се губят данни.
+def buildNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'bg.ponkarta'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'bg.ponkarta'
+        minSdk 24
+        targetSdk 34
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+    }
+
+    // Постоянен ключ за подписване. НЕ го губете и НЕ го сменяйте —
+    // иначе новите версии няма да се инсталират върху старите.
+    signingConfigs {
+        ponkarta {
+            storeFile file('ponkarta.keystore')
+            storePassword 'bUQJ4hc6CymSFloy199R'
+            keyAlias 'ponkarta'
+            keyPassword 'bUQJ4hc6CymSFloy199R'
+            storeType 'pkcs12'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.ponkarta
+        }
+        debug {
+            signingConfig signingConfigs.ponkarta
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    lint {
+        // предупрежденията не спират сглобяването
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
