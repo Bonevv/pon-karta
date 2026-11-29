@@ -573,13 +573,14 @@ const Pages = (() => {
       list.appendChild(h('label', { class: 'check' }, r, h('span', null, label, sub ? h('small', { class: 'hint', style: { display: 'block' } }, sub) : null)));
     };
 
-    section('Покажи само');
-    const nowOnly = currentOnly(Settings.get('layers'));
+    section('Покажи само', 'Първото докосване показва само това. Следващите добавят или махат.');
+    const lnow = Settings.get('layers');
     const onlyRow = h('div', { class: 'only-row' });
-    ONLY_FILTERS.forEach(f => onlyRow.appendChild(h('button', {
-      class: 'chip' + (nowOnly.key === f.key ? ' on' : ''),
-      onclick: () => { setOnly(f.key); close(); layers(); },
-    }, f.label)));
+    onlyRow.appendChild(h('button', { class: 'chip' + (allTypesOn(lnow) ? ' on' : ''), onclick: () => { showAllTypes(); close(); layers(); } }, 'Всичко'));
+    ONLY_GROUPS.forEach(g => onlyRow.appendChild(h('button', {
+      class: 'chip' + (!allTypesOn(lnow) && groupOn(lnow, g) ? ' on' : ''),
+      onclick: () => { toggleGroup(g.key); close(); layers(); },
+    }, g.label)));
     list.appendChild(onlyRow);
 
     section('Карта');
