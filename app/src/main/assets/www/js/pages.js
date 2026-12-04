@@ -229,63 +229,104 @@ const Pages = (() => {
         const name = h('input', { type: 'text', value: s.userName, placeholder: 'напр. Иван' });
         name.addEventListener('change', () => { Settings.set('userName', name.value.trim()); toast('Запазено'); });
         wrap.appendChild(h('div', { class: 'card' }, h('div', { class: 'card-title' }, 'Вие'),
-          field('Вашето име', name, 'Записва се към всяка промяна, за да се знае кой какво е въвел.')));
+          field('Вашето име', name, 'Записва се към всяка промяна, за да се знае кой какво е въвел.'),
+          field('Език / Language', langSelect())));
 
-        // синхронизация
-        const url = h('input', { type: 'url', value: s.syncUrl, placeholder: 'https://script.google.com/macros/s/…/exec' });
-        const pass = h('input', { type: 'password', value: s.syncPass, placeholder: 'паролата от скрипта' });
+        // къде стоят данните + синхронизация
+        const kindNow = Sync.kind();
+        const pass = h('input', { type: 'password', value: s.syncPass, placeholder: kindNow === 'google' ? 'паролата от скрипта' : 'общата парола' });
+        const url = h('input', { type: 'url', value: s.syncUrl, placeholder: kindNow === 'server' ? 'http://192.168.1.10:8080/api' : 'https://script.google.com/macros/s/…/exec' });
+        const supaUrl = h('input', { type: 'url', value: s.supaUrl || '', placeholder: 'https://abcd1234.supabase.co' });
+        const supaKey = h('input', { type: 'text', value: s.supaKey || '', placeholder: 'sb_publishable_… или eyJ…', autocomplete: 'off', spellcheck: false });
         const auto = h('input', { type: 'checkbox', checked: s.autoSync });
         const status = h('div', { class: 'hint' });
         const paintStatus = () => {
           const st = Sync.state;
           const pend = Sync.pendingCount();
-          status.textContent = !Sync.configured() ? 'Не е настроена.' :
+          if (Sync.kind() === 'local') {
+            status.textContent = 'Данните са само в този телефон. Пазете архив от време на време (бутона по-долу).';
+            status.className = 'hint';
+            return;
+          }
+          status.textContent = !Sync.configured() ? 'Още не е настроено.' :
             (st.status === 'error' ? 'Грешка: ' + st.error : st.status === 'syncing' ? 'Синхронизиране…' : `Последна синхронизация: ${fmtAgo(st.lastSync)}`) +
             (pend ? ` · непратени промени: ${pend}` : '');
           status.className = 'hint' + (st.status === 'error' ? ' warn' : '');
         };
         paintStatus();
         const saveSync = () => {
-          Settings.set('syncUrl', url.value.trim());
+          if (kindNow === 'supabase') {
+            Settings.set('supaUrl', supaUrl.value.trim());
+            Settings.set('supaKey', supaKey.value.trim());
+          } else if (kindNow !== 'local') {
+            Settings.set('syncUrl', url.value.trim());
+          }
           Settings.set('syncPass', pass.value);
           Settings.set('autoSync', auto.checked);
           Sync.start();
           paintStatus();
         };
-        url.addEventListener('change', saveSync);
-        pass.addEventListener('change', saveSync);
-        auto.addEventListener('change', saveSync);
-        wrap.appendChild(h('div', { class: 'card' },
-          h('div', { class: 'card-title' }, h('span', { class: 'grow' }, 'Синхронизация с Google Drive'),
-            h('button', { class: 'btn small ghost', onclick: () => help('sync') }, 'Как?')),
-          field('Адрес на скрипта', url),
-          field('Парола', h('div', { class: 'row', style: { alignItems: 'center' } }, pass,
-            h('div', { style: { flex: '0 0 auto' } }, h('button', { class: 'btn small', type: 'button', onclick: () => { pass.type = pass.type === 'password' ? 'text' : 'password'; } }, '👁')))),
-          h('label', { class: 'check' }, auto, 'Автоматична синхронизация (всяка минута)'),
-          status,
-          Settings.get('syncFolder') ? h('button', { class: 'btn ghost', style: { paddingLeft: 0 }, onclick: () => Native.open(Settings.get('syncFolder')) }, 'Отвори папката с данните в Google Drive') : null,
-          h('div', { class: 'btns', style: { marginTop: '10px' } },
-            h('button', {
-              class: 'btn', onclick: async () => {
-                saveSync();
-                try {
-                  const r = await Sync.test();
-                  Sync.log(`Проверка: връзката работи, на сървъра има ${r.rev} промени. Папка: ${r.folder || '?'}`);
-                  toast(`Връзката работи ✓ (${r.rev} промени на сървъра)`);
-                  if (r.folder) Settings.set('syncFolder', r.folder);
-                  page.render();
+        [url, pass, supaUrl, supaKey, auto].forEach(el => el.addEventListener('change', saveSync));
+        const pickKind = async (k) => {
+          if (k === kindNow) return;
+          const had = kindNow !== 'local' && Sync.configured();
+          if (had && !(await confirmDialog(`Данните да стоят в „${Sync.KINDS[k]}“?\n\nВсичко в телефона остава. ` +
+            (k === 'local' ? 'Просто спира синхронизацията с колегите.' : 'При първата синхронизация се качва на новото място и се събира с каквото има там.'), 'Смени'))) return;
+          Settings.set('syncKind', k);
+          Sync.start();
+          page.render();
+        };
+        const kindList = h('div', { class: 'kind-list' }, Object.keys(Sync.KINDS).map(k =>
+          h('button', { type: 'button', class: 'kind-item' + (k === kindNow ? ' on' : ''), onclick: () => pickKind(k) },
+            h('span', { class: 'kind-dot' }),
+            h('span', { class: 'grow' }, h('b', null, Sync.KINDS[k]), h('small', null, KIND_INFO[k])))));
+        const pw = field('Парола', h('div', { class: 'row', style: { alignItems: 'center' } }, pass,
+          h('div', { style: { flex: '0 0 auto' } }, h('button', { class: 'btn small', type: 'button', onclick: () => { pass.type = pass.type === 'password' ? 'text' : 'password'; } }, '👁'))),
+          kindNow === 'supabase' ? 'Паролата, която сте написали в SQL файла.' : kindNow === 'server' ? 'PON_PASSWORD от сървъра.' : null);
+        const testBtn = h('button', {
+          class: 'btn', onclick: async () => {
+            saveSync();
+            try {
+              const r = await Sync.test();
+              Sync.log(`Проверка: връзката работи, на сървъра има ${r.rev} промени.` + (r.folder ? ` Папка: ${r.folder}` : ''));
+              toast(`Връзката работи ✓ (${r.rev} промени на сървъра)`);
+              if (r.folder) Settings.set('syncFolder', r.folder);
+              page.render();
+            }
+            catch (e) { toast(e.message, 'error'); }
+          }
+        }, 'Провери връзката');
+        const bgBox = Native.has() && window.AndroidBridge.queueUpload && kindNow !== 'supabase' ? (() => {
+          const bg = h('input', { type: 'checkbox', checked: !!Settings.get('bgUpload') });
+          bg.addEventListener('change', () => { Settings.set('bgUpload', bg.checked); if (!bg.checked) Sync.cancelBackground(); });
+          let last = 0;
+          try { last = window.AndroidBridge.lastBackgroundUpload(); } catch (e) { /* */ }
+          return h('label', { class: 'check' }, bg, h('span', null, 'Качвай промените и след като затворите приложението',
+            h('small', { class: 'hint', style: { display: 'block' } }, 'Ако сте работили без интернет, Android ще ги прати, щом се появи връзка.' + (last ? ` Последно във фона: ${fmtAgo(last)}.` : ''))));
+        })() : null;
+        wrap.appendChild(h('div', { class: 'card', id: 'sync-card' },
+          h('div', { class: 'card-title' }, h('span', { class: 'grow' }, 'Къде стоят данните'),
+            kindNow !== 'local' ? h('button', { class: 'btn small ghost', onclick: () => help(kindNow === 'google' ? 'sync' : kindNow) }, 'Как се настройва?') : null),
+          kindList,
+          kindNow === 'local' ? status : h('div', { class: 'kind-fields' },
+            kindNow === 'supabase'
+              ? [field('Адрес на проекта (Project URL)', supaUrl), field('Публичен ключ (publishable или anon)', supaKey, 'От Project Settings → API. Не слагайте тайния ключ (secret / service_role).')]
+              : field(kindNow === 'server' ? 'Адрес на сървъра' : 'Адрес на скрипта', url, kindNow === 'server' ? 'Завършва на /api. С http:// става само във вашата мрежа; за навън сложете https.' : null),
+            pw,
+            h('label', { class: 'check' }, auto, 'Автоматична синхронизация (всяка минута)'),
+            bgBox,
+            status,
+            kindNow === 'google' && Settings.get('syncFolder') ? h('button', { class: 'btn ghost', style: { paddingLeft: 0 }, onclick: () => Native.open(Settings.get('syncFolder')) }, 'Отвори папката с данните в Google Drive') : null,
+            h('div', { class: 'btns', style: { marginTop: '10px' } },
+              testBtn,
+              h('button', { class: 'btn primary', html: ICONS.sync + ' Синхронизирай', onclick: async () => { saveSync(); await Sync.syncNow(true); paintStatus(); } }),
+              h('button', {
+                class: 'btn', onclick: async () => {
+                  if (await confirmDialog('Да се изтеглят ли наново всички данни? (вашите непратени промени се запазват)', 'Изтегли')) {
+                    saveSync(); await Sync.resetAndPull(); paintStatus();
+                  }
                 }
-                catch (e) { toast(e.message, 'error'); }
-              }
-            }, 'Провери връзката'),
-            h('button', { class: 'btn primary', html: ICONS.sync + ' Синхронизирай', onclick: async () => { saveSync(); await Sync.syncNow(true); paintStatus(); } }),
-            h('button', {
-              class: 'btn', onclick: async () => {
-                if (await confirmDialog('Да се изтеглят ли наново всички данни от Drive? (вашите непратени промени се запазват)', 'Изтегли')) {
-                  saveSync(); await Sync.resetAndPull(); paintStatus();
-                }
-              }
-            }, 'Изтегли всичко наново'))));
+              }, 'Изтегли всичко наново')))));
 
         // дневник на синхронизацията
         const logBox = h('div', { class: 'synclog' });
@@ -330,6 +371,7 @@ const Pages = (() => {
           h('div', { class: 'card-title' }, 'Общи настройки за целия екип'),
           field('Цветов код на влакната', colorSel),
           h('button', { class: 'btn block', html: ICONS.list + ' Полета на обектите…', onclick: fieldsPage }),
+          h('button', { class: 'btn block', html: ICONS.stats + ' Оптичен бюджет (затихвания)…', onclick: () => Optics.settingsPage() }),
           h('div', { style: { height: '12px' } }),
           h('div', { class: 'field-label' }, 'Видове обекти в менюто „Добави“'),
           typesBox));
@@ -341,7 +383,7 @@ const Pages = (() => {
         tokInp.addEventListener('change', () => Settings.set('updateToken', tokInp.value.trim()));
         const autoUpd = h('input', { type: 'checkbox', checked: Settings.get('autoUpdate') !== false });
         autoUpd.addEventListener('change', () => Settings.set('autoUpdate', autoUpd.checked));
-        wrap.appendChild(h('div', { class: 'card' },
+        if (Updater.canUpdate()) wrap.appendChild(h('div', { class: 'card' },
           h('div', { class: 'card-title' }, h('span', { class: 'grow' }, 'Обновяване'), h('span', { class: 'hint' }, 'версия ' + Native.version())),
           h('div', { class: 'hint', style: { marginBottom: '10px' } }, 'Приложението проверява в GitHub дали има нова версия. Ако има, я сваля и пита за инсталиране. Данните остават.'),
           h('label', { class: 'check' }, autoUpd, 'Проверявай сам при пускане'),
@@ -359,8 +401,8 @@ const Pages = (() => {
             h('button', { class: 'btn', onclick: () => Export.kml() }, 'Google Earth (KML)'),
             Store.allRaw().some(o => String(o.id).startsWith('demo-') && !o.deleted)
               ? h('button', { class: 'btn danger', onclick: deleteDemo }, 'Изтрий примерните данни (демо)') : null,
-            h('button', { class: 'btn', onclick: () => Export.csvClients() }, 'Excel: клиенти'),
-            h('button', { class: 'btn', onclick: () => Export.csvAll() }, 'Excel: всички обекти'))));
+            h('button', { class: 'btn', html: ICONS.download + ' Excel (.xlsx)', onclick: () => Excel.exportPage() }),
+            h('button', { class: 'btn', html: ICONS.upload + ' Внос на клиенти', onclick: () => Excel.importPage() }))));
 
         wrap.appendChild(h('div', { class: 'card' },
           h('div', { class: 'btns' },
@@ -377,7 +419,7 @@ const Pages = (() => {
     const list = Store.allRaw().filter(o => String(o.id).startsWith('demo-') && !o.deleted);
     if (!list.length) return;
     if (!(await confirmDialog(`Да изтрия ли ${list.length} примерни записа (демо мрежата)? Вашите истински данни не се пипат.`, 'Изтрий', true))) return;
-    list.forEach(o => Store.remove(o.id));
+    list.forEach(o => Store.remove(o.id, { noTrash: true }));
     UI.closeSheet();
     toast('Примерните данни са изтрити');
     if (Sync.configured()) Sync.syncNow(false);
@@ -461,7 +503,7 @@ const Pages = (() => {
   function help(section) {
     const page = UI.openPage({
       title: 'Помощ',
-      body: () => h('div', { class: 'card help', html: HELP_HTML }),
+      body: () => h('div', { class: 'card help', html: I18N.isEn() && window.HELP_HTML_EN ? window.HELP_HTML_EN : HELP_HTML }),
     });
     if (section) setTimeout(() => { const el = page.el.querySelector('#help-' + section); if (el) el.scrollIntoView(); }, 100);
   }
@@ -482,18 +524,43 @@ const Pages = (() => {
     });
   }
 
+  /** Избор на език — имената на езиците не се превеждат */
+  function langSelect() {
+    const sel = h('select', { 'data-notr': '' }, Object.entries(I18N.LANGS).map(([k, v]) => h('option', { value: k, selected: I18N.lang() === k }, v)));
+    sel.addEventListener('change', () => {
+      Settings.set('userName', (document.querySelector('#onb-name') || {}).value || Settings.get('userName') || '');
+      I18N.set(sel.value);
+    });
+    return sel;
+  }
+
   // ------------------------------------------------------------ първо пускане
   function onboarding() {
-    const name = h('input', { type: 'text', placeholder: 'напр. Иван', value: Settings.get('userName') || '' });
+    const name = h('input', { type: 'text', id: 'onb-name', placeholder: 'напр. Иван', value: Settings.get('userName') || '' });
+    let where = Sync.kind();
+    const kindList = h('div', { class: 'kind-list' });
+    const paintKinds = () => {
+      kindList.innerHTML = '';
+      Object.keys(Sync.KINDS).forEach(k => kindList.appendChild(
+        h('button', { type: 'button', class: 'kind-item' + (k === where ? ' on' : ''), onclick: () => { where = k; paintKinds(); } },
+          h('span', { class: 'kind-dot' }),
+          h('span', { class: 'grow' }, h('b', null, Sync.KINDS[k]), h('small', null, KIND_INFO[k])))));
+    };
+    paintKinds();
     const page = UI.openPage({
       title: 'Здравейте',
       body: () => h('div', null,
         h('div', { class: 'card' },
+          h('div', { class: 'lang-top' }, langSelect()),
           h('div', { class: 'logo-big' }, h('img', { src: 'img/icon.svg', alt: '' }), h('div', { class: 'nm' }, APP_NAME)),
           h('p', { class: 'hint', style: { textAlign: 'center', fontSize: '15px' } },
             'Тук си държим мрежата: къде са кутиите и муфите, кой клиент откъде взима и кои портове са свободни.')),
         h('div', { class: 'card' },
           field('Как се казвате?', name, 'Пише се до всяка промяна, за да се знае кой какво е въвел.')),
+        h('div', { class: 'card' },
+          h('div', { class: 'card-title' }, 'Къде да стоят данните?'),
+          h('div', { class: 'hint', style: { marginBottom: '8px' } }, 'Във всеки случай всичко е и в телефона, и работи без интернет. Въпросът е дали и къде да се събира, за да го виждат колегите. Може да се смени по-късно от Настройки.'),
+          kindList),
         h('div', { class: 'card help', html: `
           <h3 style="margin-top:0">Как започваме</h3>
           <ol>
@@ -501,35 +568,62 @@ const Pages = (() => {
             <li>Местете картата, докато кръстчето застане на мястото, и натиснете „Тук“. Ако сте точно там, натиснете GPS.</li>
             <li>В „Откъде взима“ изберете кутията или муфата, от която идва сигналът.</li>
           </ol>
-          <p>Докоснете нещо на картата и ще видите всичко за него.</p>
-          <p>Ако работите няколко души, настройте синхронизацията от Меню, Настройки.</p>` })),
+          <p>Докоснете нещо на картата и ще видите всичко за него.</p>` })),
       foot: h('div', { class: 'page-foot' },
-        h('button', { class: 'btn', onclick: () => { finish(); settings(); } }, 'Синхронизация'),
         h('button', { class: 'btn primary', onclick: () => finish() }, 'Започваме')),
     });
     function finish() {
       Settings.set('userName', name.value.trim());
+      Settings.set('syncKind', where);
       Settings.set('onboarded', true);
+      Sync.start();
       page.close(true);
+      if (where !== 'local' && !Sync.configured()) {
+        const sp = settings();
+        setTimeout(() => { const el = sp.el.querySelector('#sync-card'); if (el) el.scrollIntoView(); }, 150);
+      }
     }
   }
 
   // ------------------------------------------------------------ меню и слоеве
   async function menu() {
+    const outs = Outage.records().filter(r => !r.endedAt).length;
     const v = await chooseDialog(APP_NAME, [
       { label: 'Търсене', icon: ICONS.search, value: 'search' },
+      { label: 'Наблизо', icon: ICONS.locate, value: 'near', sub: 'кутии и клиенти около вас' },
+      { label: 'Сканирай QR', icon: ICONS.qr, value: 'scan', sub: 'етикет на кутия или баркод на ONT' },
+      { group: 'Мрежата' },
+      { label: 'Авария', icon: ICONS.alert, value: 'outage', sub: outs ? `активни: ${outs}` : 'кои клиенти са без връзка, телефони за Viber' },
+      { label: 'Свободни изходи', icon: ICONS.link, value: 'free', sub: 'по райони и най-близките' },
+      { label: 'Проверка на мрежата', icon: ICONS.check, value: 'check', sub: 'липсващи връзки, грешки в данните' },
       { label: 'Райони', icon: ICONS.area, value: 'areas', sub: 'Средец, селата и т.н.' },
+      { label: 'Статистика', icon: ICONS.stats, value: 'stats' },
+      { label: 'Покажи цялата мрежа', icon: ICONS.eye, value: 'fit' },
+      { group: 'Справки и печат' },
       { label: 'Справки и списъци', icon: ICONS.list, value: 'reports', sub: 'клиенти по улица, по кутия, по порт' },
       { label: 'Печат на картата', icon: ICONS.print, value: 'printmap' },
-      { label: 'Статистика', icon: ICONS.stats, value: 'stats' },
-      { label: 'Синхронизирай сега', icon: ICONS.sync, value: 'sync', sub: Sync.configured() ? `последно ${fmtAgo(Sync.state.lastSync)}` : 'не е настроена' },
-      { label: 'Покажи цялата мрежа', icon: ICONS.eye, value: 'fit' },
+      { label: 'QR етикети за печат', icon: ICONS.qr, value: 'labels' },
+      { group: 'Данни' },
+      { label: 'Excel, архив, внос', icon: ICONS.download, value: 'export' },
+      Sync.kind() !== 'local' ? { label: 'Синхронизирай сега', icon: ICONS.sync, value: 'sync', sub: Sync.configured() ? `последно ${fmtAgo(Sync.state.lastSync)}` : 'не е настроена' } : null,
+      { label: 'Кошче', icon: ICONS.del, value: 'trash', sub: 'изтритото през последните 30 дни' },
+      { label: 'Карта без интернет', icon: ICONS.download, value: 'offline', sub: 'изтегли картата за районите си' },
+      { group: 'Приложение' },
       { label: 'Настройки', icon: ICONS.settings, value: 'settings' },
-      { label: 'Експорт и архив', icon: ICONS.download, value: 'export' },
-      { label: 'Провери за нова версия', icon: ICONS.upload, value: 'update', sub: 'сега е ' + Native.version() },
+      Updater.canUpdate() ? { label: 'Провери за нова версия', icon: ICONS.upload, value: 'update', sub: 'сега е ' + Native.version() } : null,
+      window.__installPrompt ? { label: 'Инсталирай като приложение', icon: ICONS.download, value: 'install', sub: 'с икона, в отделен прозорец' } : null,
       { label: 'Помощ', icon: ICONS.help, value: 'help' },
     ]);
+    if (v === 'outage') { Outage.start(); return; }
+    if (v === 'offline') { OfflineMap.open(); return; }
+    if (v === 'free') { FreePorts.open(); return; }
+    if (v === 'check') { NetCheck.open(); return; }
     if (v === 'update') { Updater.check(true); return; }
+    if (v === 'install' && window.__installPrompt) { const ev = window.__installPrompt; window.__installPrompt = null; ev.prompt(); return; }
+    if (v === 'trash') { Trash.open(); return; }
+    if (v === 'scan') { Scanner.scanAndOpen(); return; }
+    if (v === 'near') { Nearby.open(); return; }
+    if (v === 'labels') { Labels.open(); return; }
     if (v === 'search') search();
     else if (v === 'areas') Areas.manage();
     else if (v === 'reports') Reports.open();
@@ -542,15 +636,19 @@ const Pages = (() => {
     else if (v === 'fit') MapView.fitAll();
     else if (v === 'settings') settings();
     else if (v === 'export') {
-      const e = await chooseDialog('Експорт', [
-        { label: 'Excel: клиенти', value: 'csvc', sub: 'с кутия, порт и PON порт' },
-        { label: 'Excel: всички обекти', value: 'csva' },
+      const e = await chooseDialog('Експорт и внос', [
+        { label: 'Excel (.xlsx)', value: 'xlsx', sub: 'кутии, клиенти, муфи — по листове, с избор на колони' },
+        { label: 'Внос на клиенти от Excel/CSV', value: 'impc', sub: 'от стара таблица или от друга програма' },
+        { label: 'CSV: клиенти', value: 'csvc', sub: 'прост текстов файл' },
+        { label: 'CSV: всички обекти', value: 'csva' },
         { label: 'Google Earth (KML)', value: 'kml' },
         { label: 'Архив', value: 'bak', sub: 'за възстановяване' },
         { label: 'Архив със снимките', value: 'bakp' },
         { label: 'Внеси архив', value: 'imp' },
       ]);
-      if (e === 'csvc') Export.csvClients();
+      if (e === 'xlsx') Excel.exportPage();
+      else if (e === 'impc') Excel.importPage();
+      else if (e === 'csvc') Export.csvClients();
       else if (e === 'csva') Export.csvAll();
       else if (e === 'kml') Export.kml();
       else if (e === 'bak') Export.backup(false);
@@ -589,6 +687,7 @@ const Pages = (() => {
       if (k === 'custom' && tilesNow !== 'custom') return;
       radio('tiles', k, tilesNow, v.label, null, (val) => { Settings.set('tiles', val); MapView.setTiles(); });
     });
+    list.appendChild(h('button', { class: 'btn small ghost', style: { alignSelf: 'flex-start' }, onclick: () => { close(); OfflineMap.open(); } }, 'Изтегли картата за без интернет…'));
 
     section('Кадастър', 'Безплатно, от АГКК. Вижда се, като приближите. За някои места още няма данни.');
     Object.entries(OVERLAYS).forEach(([k, def]) => {
@@ -630,6 +729,22 @@ const Pages = (() => {
       MapView.updateLabels();
     });
     list.appendChild(h('label', { class: 'check' }, lb, 'Имената на обектите (като приближите)'));
+    const cl = h('input', { type: 'checkbox', checked: L0.cluster !== false });
+    cl.addEventListener('change', () => {
+      const l = Object.assign({}, Settings.get('layers'));
+      l.cluster = cl.checked;
+      Settings.set('layers', l);
+      MapView.render();
+    });
+    list.appendChild(h('label', { class: 'check' }, cl, 'Събирай близките клиенти в кръгче с брой'));
+    const pl = h('input', { type: 'checkbox', checked: L0.planned !== false });
+    pl.addEventListener('change', () => {
+      const l = Object.assign({}, Settings.get('layers'));
+      l.planned = pl.checked;
+      Settings.set('layers', l);
+      MapView.render();
+    });
+    list.appendChild(h('label', { class: 'check' }, pl, 'Планираните (с пунктир)'));
 
     const wrap = h('div', { class: 'dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
       h('div', { class: 'dialog' }, h('div', { class: 'dialog-title' }, 'Какво да се вижда'), list,
@@ -680,7 +795,10 @@ const Export = (() => {
     const s = String(v == null ? '' : v);
     return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
-  function csv(rows) { return '﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n'); }
+  function csv(rows) {
+    if (I18N.isEn()) rows = rows.map((r, i) => r.map(v => typeof v === 'string' ? I18N.t(v, i > 0) : v));
+    return '﻿' + rows.map(r => r.map(csvCell).join(';')).join('\r\n');
+  }
 
   async function saveCsv(name, rows) {
     const ok = await Native.saveText(`${name}_${stamp()}.csv`, 'text/csv', csv(rows));
@@ -773,6 +891,13 @@ const Export = (() => {
   return { backup, restore, csvClients, csvAll, kml, saveCsv };
 })();
 
+const KIND_INFO = {
+  local: 'Без интернет и без настройки. Ако работите сам. Пазете архив от време на време.',
+  google: 'Безплатно. Данните са в папка във вашия Google Drive. Настройва се веднъж, за около 10 минути.',
+  server: 'Компютър в офиса или нает сървър. Програмата е в папка server. Данните са само при вас.',
+  supabase: 'Безплатна база в интернет (supabase.com), без Google. Безплатният проект заспива след седмица без работа.',
+};
+
 const HELP_HTML = `
 <h3 style="margin-top:0">Накратко</h3>
 <p>Синият плюс долу вдясно добавя нещо ново. Докоснете обект на картата, за да видите всичко за него. Докоснете линия, за да видите кабела.</p>
@@ -817,7 +942,7 @@ const HELP_HTML = `
 <h3>Кадастър</h3>
 <p>От слоевете може да включите сградите и имотите от кадастъра. Безплатно е и идва направо от АГКК. Вижда се, като приближите. За някои места, например Средец, в тази услуга още няма данни.</p>
 
-<h3 id="help-sync">Работа в екип (Google Drive)</h3>
+<h3 id="help-sync">Работа в екип през Google Drive</h3>
 <p>Прави се веднъж, от един човек:</p>
 <ol>
   <li>Влезте в Google акаунта, в който ще стоят данните. По-добре да е отделен, фирмен, но обикновен @gmail.com.</li>
@@ -827,15 +952,73 @@ const HELP_HTML = `
   <li>Deploy, New deployment, вид „Web app“. Execute as: Me. Who has access: Anyone (не „Anyone with Google account“). После разрешете достъпа.</li>
   <li>Копирайте Web app URL, който завършва на /exec.</li>
 </ol>
-<p>На всеки телефон: Меню, Настройки, Синхронизация. Поставяте адреса и паролата и натискате „Провери връзката“.</p>
+<p>На всеки телефон: Меню, Настройки, „Къде стоят данните“, Google Drive. Поставяте адреса и паролата и натискате „Провери връзката“.</p>
 <p>Ако Code.gs се смени с нова версия: поставете новия текст, но си върнете паролата на реда PASSWORD. После Deploy, Manage deployments, моливчето, Version: New version, Deploy. Адресът остава същият.</p>
 <p>Данните стоят в папка „PON Карта“ в Drive, снимките в „PON Карта/Снимки“. Приложението работи и без интернет. Каквото сте въвели, се праща, когато има връзка. Ако двама пипнат едно и също, остава по-новото.</p>
+
+<h3 id="help-server">Собствен сървър</h3>
+<p>Вместо в Google Drive данните може да стоят на ваш компютър. Става всеки компютър, който е постоянно включен (Linux, Windows или Mac), или нает сървър.</p>
+<ol>
+  <li>Инсталирайте Node.js, версия 18 или по-нова.</li>
+  <li>Свалете проекта от GitHub (зеленият бутон Code, Download ZIP) и го разархивирайте.</li>
+  <li>В папката на проекта пуснете: <code>PON_PASSWORD=вашата-парола node server/pon-karta-server.js</code></li>
+  <li>В приложението изберете „Собствен сървър“. Адресът е http://адреса-на-компютъра:8080/api, например http://192.168.1.10:8080/api. Паролата е тази от PON_PASSWORD.</li>
+</ol>
+<p>С Docker е още по-лесно: сменете паролата в server/docker-compose.yml и пуснете <code>docker compose -f server/docker-compose.yml up -d</code> от папката на проекта.</p>
+<p>С http:// работи само в мрежата на офиса. Ако искате да синхронизирате и от терена, сървърът трябва да се вижда от интернет и да е с https, например зад Caddy или nginx.</p>
+<p>Сървърът прави архив всяка нощ в папката с данните (pon-karta-data). Пазете копие и на друго място. На адреса без /api се отваря и уеб версията на приложението.</p>
+
+<h3 id="help-supabase">Supabase</h3>
+<p>Supabase е безплатна база данни в интернет. Не иска Google акаунт и не се пипа никакъв скрипт. Прави се веднъж, от един човек:</p>
+<ol>
+  <li>Регистрирайте се в supabase.com и натиснете New project. За регион изберете Frankfurt, най-близо е.</li>
+  <li>Отворете SQL Editor, New query, и поставете целия файл supabase/pon-karta.sql от GitHub.</li>
+  <li>Намерете реда със СМЕНЕТЕ-МЕ, напишете там вашата парола и натиснете Run.</li>
+  <li>Отидете в Project Settings, API. Копирайте Project URL и публичния ключ (publishable, или anon при по-старите проекти).</li>
+  <li>В приложението изберете „Supabase“ и поставете адреса, ключа и паролата.</li>
+</ol>
+<p>Ключът е публичен, но сам по себе си не стига: без паролата нищо не се вижда. Тайния ключ (secret или service_role) не го слагайте в приложението.</p>
+<p>Безплатният проект има 500 MB място, стига за десетки хиляди обекта и няколко хиляди снимки. Ако една седмица никой не синхронизира, Supabase приспива проекта. Тогава влезте в supabase.com и натиснете Restore. Данните не се губят.</p>
+<p>За да смените паролата: в SQL Editor пуснете <code>update pk_meta set v = 'новата-парола' where k = 'password';</code> и я сменете на всеки телефон.</p>
+
+<h3 id="help-local">Само в телефона</h3>
+<p>Ако работите сам, не е нужно нищо да се настройва. Всичко стои в телефона. Само от време на време правете архив (Настройки, Данни, Архив) и го пазете другаде, например в Google Drive. Ако телефонът се счупи, архивът се внася в новия.</p>
+<p>Ако по-късно дойдат колеги, изберете Google Drive, собствен сървър или Supabase. При първата синхронизация всичко от телефона се качва там.</p>
 
 <h3>Нова версия на приложението</h3>
 <p>Когато в GitHub има нова версия, приложението само пита дали да я свали. Натискате „Обнови“, после „Инсталиране“. Данните остават. Може да проверите и ръчно: Меню, „Провери за нова версия“.</p>
 <p>Първия път Android ще поиска да разрешите инсталиране от PON Карта. Разрешавате и се връщате назад.</p>
 <p>Ако хранилището в GitHub е частно, трябва ключ за достъп. В GitHub: снимката горе вдясно, Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. Избирате само хранилището pon-karta и право Contents: Read-only. Копирате ключа и го поставяте в приложението, в Настройки, Обновяване. Прави се на всеки телефон.</p>
 
-<h3>Експорт</h3>
-<p>От менюто, „Експорт и архив“: таблица за Excel, файл за Google Earth и архив, от който всичко може да се върне. При запис може да изберете Google Drive.</p>
+<h3>Авария</h3>
+<p>Меню, „Авария“. Посочвате на картата скъсания кабел или повредената кутия и веднага виждате кои клиенти са без връзка. „Сподели списъка“ го праща по Viber или където искате, „Телефоните“ копира само номерата.</p>
+<p>Ако не знаете къде е проблемът, изберете „Клиенти се обаждат“ и отбележете тези, които са звънили. Приложението търси последното общо място по пътя им. Там най-често е повредата.</p>
+<p>„Запиши аварията“ я показва с червен надпис на картата на всички таблети, докато някой не натисне „Отстранена“.</p>
+
+<h3>Проверка на мрежата</h3>
+<p>Меню, „Проверка на мрежата“. Показва какво липсва или не се връзва: кутии без връзка нагоре, клиенти без изход, един изход вързан два пъти, слабо измерено ниво. Докоснете ред и отивате на обекта. След като го оправите, се връщате с „Назад“.</p>
+
+<h3>Схема на муфа или кутия</h3>
+<p>От обекта, бутон „Схема“. Вляво е какво влиза, в средата сплитерите, вдясно какво излиза към кой обект. Линиите са в цвета на влакното. Отпечатва се с бутона горе вдясно и може да се лепне в муфата.</p>
+
+<h3>Свободни изходи</h3>
+<p>Меню, „Свободни изходи“. Колко места има по райони и в кои кутии. Ако GPS-ът е включен, може да ги подредите по най-близки. „На картата“ ги показва в зелено.</p>
+
+<h3>Планирано и неактивно</h3>
+<p>Във всеки обект и кабел има „Състояние“. Планираното се рисува с пунктир и може да се скрие от слоевете. Спрените клиенти са сиви и не се броят при авария. Когато планираният обект стане изграден, кабелът към него също става изграден.</p>
+
+<h3>Excel</h3>
+<p>Меню, „Excel, архив, внос“, после „Excel (.xlsx)“. Отметнете кои листове искате (кутии, клиенти, муфи, кутии с клиентите им и др.). С „Колони“ махате излишното. Изборът се помни.</p>
+<p>„Внос на клиенти“ взима стара таблица (.xlsx или .csv). За всяка колона казвате какво е. Ако има кутия и изход, клиентът се връзва сам. Ако клиентът вече го има (по име или сериен номер на ONT), данните му се обновяват, не се дублира.</p>
+
+<h3>Архив и Google Earth</h3>
+<p>От същото меню: файл за Google Earth и архив, от който всичко може да се върне. При запис може да изберете Google Drive.</p>
+
+<h3>Карта без интернет</h3>
+<p>Меню, „Карта без интернет“, „Изтегли район“. Избирате някой от районите или ограждате място на картата. Град като Средец е няколко MB, цялата община е около 15–20 MB. Тегли се веднъж, по-добре през Wi-Fi. После картата се вижда и без покритие.</p>
+<p>Ползва се векторната карта на OpenFreeMap (данните са от OpenStreetMap). Обикновената карта на OpenStreetMap не разрешава да се тегли на едро, затова е тази. Тя е и по-ясна, с имената на български. Кадастърът и сателитът не се теглят. Ако таблетът е много стар и не може да я покаже, приложението се връща на обикновената карта.</p>
+<p>Веднъж на няколко месеца натиснете „Обнови“, за да се появят новите улици.</p>
+
+<h3>Качване във фона</h3>
+<p>Настройки, „Къде стоят данните“, „Качвай промените и след като затворите приложението“. Ако сте работили без интернет и сте затворили приложението, Android ще ги прати сам, щом се появи връзка. По подразбиране е изключено. Със Supabase не се ползва.</p>
 `;

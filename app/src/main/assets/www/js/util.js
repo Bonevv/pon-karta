@@ -105,12 +105,16 @@ function cmpName(a, b) { return collator.compare(a || '', b || ''); }
 // ---------------------------------------------------------------- съобщения
 
 let toastTimer;
-function toast(msg, kind) {
+/** Кратко съобщение долу. action = { label, onClick } добавя бутон (напр. „Върни“) */
+function toast(msg, kind, action) {
   const el = $('#toast');
   el.textContent = msg;
-  el.className = 'show ' + (kind || '');
+  if (action) {
+    el.appendChild(h('button', { class: 'toast-btn', onclick: (e) => { e.stopPropagation(); el.className = ''; action.onClick(); } }, action.label));
+  }
+  el.className = 'show ' + (kind || '') + (action ? ' has-btn' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = ''; }, kind === 'error' ? 4500 : 2600);
+  toastTimer = setTimeout(() => { el.className = ''; }, action ? 6000 : kind === 'error' ? 4500 : 2600);
 }
 
 /** Диалог за потвърждение. Връща Promise<boolean> */
@@ -132,6 +136,19 @@ function confirmDialog(message, okLabel, danger) {
   });
 }
 
+/** Съобщение само с „Добре“ */
+function infoDialog(message, okLabel) {
+  return new Promise(resolve => {
+    const close = () => { UI.popBack(close); wrap.remove(); resolve(true); };
+    const wrap = h('div', { class: 'dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      h('div', { class: 'dialog' },
+        h('div', { class: 'dialog-msg' }, message),
+        h('div', { class: 'dialog-btns' }, h('button', { class: 'btn primary', onclick: close }, okLabel || 'Добре'))));
+    document.body.appendChild(wrap);
+    UI.pushBack(close);
+  });
+}
+
 /** Диалог с избор от списък. items: [{label, value, icon}] → Promise<value|null> */
 function chooseDialog(title, items) {
   return new Promise(resolve => {
@@ -141,7 +158,7 @@ function chooseDialog(title, items) {
       h('div', { class: 'dialog' },
         h('div', { class: 'dialog-title' }, title),
         h('div', { class: 'choose-list' },
-          items.map(it => h('button', { class: 'choose-item', onclick: () => close(it.value) },
+          items.filter(Boolean).map(it => it.group ? h('div', { class: 'choose-group' }, it.group) : h('button', { class: 'choose-item', onclick: () => close(it.value) },
             it.icon ? h('span', { class: 'choose-icon', html: it.icon }) : null,
             h('span', { class: 'choose-text' }, it.label, it.sub ? h('small', null, it.sub) : null)))
         ),
@@ -219,7 +236,27 @@ const Native = {
       }
     });
   },
+  /** Записва двоични данни (напр. .xlsx) */
+  saveBytes(name, mime, bytes) {
+    return new Promise(resolve => {
+      if (Native.has()) {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        window.onNativeSaved = (ok) => { window.onNativeSaved = null; resolve(!!ok); };
+        window.AndroidBridge.saveFile(name, mime, btoa(bin));
+      } else {
+        const blob = new Blob([bytes], { type: mime });
+        const a = h('a', { href: URL.createObjectURL(blob), download: name });
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        resolve(true);
+      }
+    });
+  },
   share(title, text) {
+    title = I18N.t(title);
+    text = I18N.text(text);
     if (Native.has()) { window.AndroidBridge.shareText(title, text); return; }
     if (navigator.share) { navigator.share({ title, text }).catch(() => {}); return; }
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Копирано'));

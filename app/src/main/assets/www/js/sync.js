@@ -1,8 +1,13 @@
 'use strict';
 /*
- * Синхронизация с Google Drive през скрипта (google-apps-script/Code.gs).
- * Всеки телефон пази всичко у себе си; при синхронизация праща своите промени
- * и получава промените на колегите. При конфликт печели по-новата промяна.
+ * Синхронизация. Всеки телефон пази всичко у себе си; при синхронизация праща своите
+ * промени и получава промените на колегите. При конфликт печели по-новата промяна.
+ *
+ * Къде може да стоят общите данни (Settings 'syncKind'):
+ *   local    — никъде, само в телефона
+ *   google   — Google Drive през скрипта google-apps-script/Code.gs
+ *   server   — собствен сървър (server/pon-karta-server.js), същият протокол като Google
+ *   supabase — база в Supabase (supabase/pon-karta.sql), функцията pk_api
  */
 
 const Sync = (() => {
@@ -22,16 +27,35 @@ const Sync = (() => {
     try { localStorage.setItem(LOG_KEY, JSON.stringify(logLines)); } catch (e) { /* няма място */ }
   }
 
+  const KINDS = {
+    local: 'Само в този телефон',
+    google: 'Google Drive',
+    server: 'Собствен сървър',
+    supabase: 'Supabase',
+  };
+
+  /** Къде стоят данните. При стари настройки (без syncKind) се познава по адреса. */
+  function kind() {
+    const s = Settings.all();
+    if (KINDS[s.syncKind]) return s.syncKind;
+    const url = (s.syncUrl || '').trim();
+    if (!url) return 'local';
+    return /script\.google(usercontent)?\.com/.test(url) ? 'google' : 'server';
+  }
+
   function configured() {
     const s = Settings.all();
+    const k = kind();
+    if (k === 'local') return false;
+    if (k === 'supabase') return !!((s.supaUrl || '').trim() && (s.supaKey || '').trim() && s.syncPass);
     return !!(s.syncUrl && s.syncUrl.trim() && s.syncPass);
   }
 
   /** Проверява как изглежда адресът. Връща текст с проблема или '' ако е наред */
   function urlProblem(url) {
-    if (!url) return 'Не е въведен адрес на скрипта.';
+    if (!url) return kind() === 'server' ? 'Не е въведен адрес на сървъра.' : 'Не е въведен адрес на скрипта.';
     if (/\s/.test(url)) return 'В адреса има интервал.';
-    if (!/^https?:\/\//.test(url)) return 'Адресът трябва да започва с https://';
+    if (!/^https?:\/\//.test(url)) return kind() === 'server' ? 'Адресът трябва да започва с http:// или https://' : 'Адресът трябва да започва с https://';
     if (/script\.googleusercontent\.com/.test(url)) {
       return 'Това е адресът след пренасочване (googleusercontent). Трябва адресът от Deploy → Manage deployments → Web app URL. Започва с https://script.google.com/macros/s/ и завършва на /exec.';
     }
@@ -82,6 +106,7 @@ const Sync = (() => {
     } catch (e) {
       if (e.name === 'AbortError') throw new Error('Сървърът не отговори навреме. Опитайте пак.');
       if (navigator.onLine === false) throw new Error('Няма интернет.');
+      if (kind() === 'server') throw new Error('Няма връзка със сървъра. Проверете адреса и дали програмата на сървъра работи.');
       throw new Error('Няма връзка със скрипта. Проверете адреса и дали в Deploy „Who has access“ е „Anyone“.');
     } finally {
       if (t) clearTimeout(t);
@@ -135,23 +160,93 @@ const Sync = (() => {
    * Праща заявка към скрипта само с GET (пренасочването на Google не може да я развали).
    * Голямата заявка се праща на части; последната част връща отговора.
    */
-  async function call(action, payload, timeoutMs) {
+  /** Готовите адреси на заявката (без r=…). Голямата заявка става няколко части. */
+  async function buildUrls(action, payload) {
     const s = Settings.all();
     const url = (s.syncUrl || '').trim();
     const bad = urlProblem(url);
     if (bad) throw new Error(bad);
-    timeoutMs = timeoutMs || 90000;
     const sep = url.includes('?') ? '&' : '?';
     const enc = await encode(Object.assign({}, payload, { action, password: s.syncPass || '' }));
+    if (enc.d.length <= PART) return [`${url}${sep}z=${enc.z}&p=${encodeURIComponent(enc.d)}`];
+    const id = uid('u');
+    const parts = [];
+    for (let i = 0; i < enc.d.length; i += PART) parts.push(enc.d.slice(i, i + PART));
+    return parts.map((p, i) => `${url}${sep}u=${id}&i=${i}&n=${parts.length}&z=${enc.z}&d=${encodeURIComponent(p)}`);
+  }
+
+  // ------------------------------------------------------------ Supabase
+  /** Проверява адреса и ключа за Supabase. Връща текст с проблема или '' */
+  function supaProblem(url, key) {
+    url = (url || '').trim();
+    key = (key || '').trim();
+    if (!url) return 'Не е въведен адресът на проекта (Project URL).';
+    if (!/^https?:\/\/[^/\s]+/.test(url)) return 'Адресът на проекта започва с https:// (например https://abcd1234.supabase.co).';
+    if (/supabase\.com\/dashboard/.test(url)) return 'Това е адресът на таблото. Трябва Project URL от Project Settings → API (завършва на .supabase.co).';
+    if (!key) return 'Не е въведен ключът.';
+    if (/^sb_secret_/.test(key)) return 'Това е тайният ключ (secret). Сложете публичния: publishable или anon.';
+    if (/^eyJ/.test(key)) {
+      try {
+        const body = JSON.parse(atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (body.role === 'service_role') return 'Това е тайният ключ (service_role). Сложете публичния: anon.';
+      } catch (e) { return 'Ключът изглежда непълен. Копирайте го наново.'; }
+    }
+    return '';
+  }
+
+  function supaBase(url) {
+    return url.trim().replace(/\/+$/, '').replace(/\/rest\/v1.*$/, '');
+  }
+
+  async function supaCall(action, payload, timeoutMs) {
+    const s = Settings.all();
+    const bad = supaProblem(s.supaUrl, s.supaKey);
+    if (bad) throw new Error(bad);
+    const key = s.supaKey.trim();
+    const headers = { 'Content-Type': 'application/json', apikey: key };
+    // старите ключове (anon) са JWT и вървят и като Bearer; новите (sb_publishable_…) — само в apikey
+    if (/^eyJ/.test(key)) headers.Authorization = 'Bearer ' + key;
+    const body = JSON.stringify({ req: Object.assign({}, payload, { action, password: s.syncPass || '' }) });
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let res, txt;
+    try {
+      res = await fetch(supaBase(s.supaUrl) + '/rest/v1/rpc/pk_api', { method: 'POST', headers, body, signal: ctrl ? ctrl.signal : undefined });
+      txt = await res.text();
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error('Supabase не отговори навреме. Опитайте пак.');
+      if (navigator.onLine === false) throw new Error('Няма интернет.');
+      throw new Error('Няма връзка със Supabase. Проверете адреса на проекта. Безплатните проекти заспиват след седмица без работа — влезте в supabase.com и натиснете „Restore“.');
+    } finally {
+      if (t) clearTimeout(t);
+    }
+    let data = null;
+    try { data = JSON.parse(txt); } catch (e) { /* */ }
+    if (res.ok && data && typeof data === 'object' && 'ok' in data) return data;
+    const code = data && data.code;
+    const msg = (data && (data.message || data.msg || data.error)) || '';
+    if (code === 'PGRST202' || res.status === 404) throw new Error('В Supabase я няма функцията pk_api. Пуснете файла supabase/pon-karta.sql в SQL Editor.');
+    if (res.status === 401 || res.status === 403 || /api ?key|jwt/i.test(msg)) throw new Error('Supabase не прие ключа. Копирайте наново publishable (или anon) ключа от Project Settings → API.');
+    if (code === '57014') throw new Error('Supabase прекъсна заявката (твърде дълга). Опитайте пак.');
+    if (res.status === 540 || res.status === 503) throw new Error('Проектът в Supabase е заспал. Влезте в supabase.com и натиснете „Restore“.');
+    throw new Error('Грешка от Supabase (код ' + res.status + ')' + (msg ? ': ' + msg : '') + '.');
+  }
+
+  async function call(action, payload, timeoutMs) {
+    timeoutMs = timeoutMs || 90000;
+    if (kind() === 'supabase') {
+      const r = await supaCall(action, payload, timeoutMs);
+      if (!r.ok) throw new Error(r.error || 'Грешка на сървъра');
+      return r;
+    }
+    const urls = await buildUrls(action, payload);
+    const fresh = (u) => `${u}&r=${uid('')}`;
     let data;
-    if (enc.d.length <= PART) {
-      data = await getJson(`${url}${sep}r=${uid('')}&z=${enc.z}&p=${encodeURIComponent(enc.d)}`, timeoutMs);
+    if (urls.length === 1) {
+      data = await getJson(fresh(urls[0]), timeoutMs);
     } else {
-      const id = uid('u');
-      const parts = [];
-      for (let i = 0; i < enc.d.length; i += PART) parts.push(enc.d.slice(i, i + PART));
-      const n = parts.length;
-      const sendPart = (i) => getJson(`${url}${sep}r=${uid('')}&u=${id}&i=${i}&n=${n}&z=${enc.z}&d=${encodeURIComponent(parts[i])}`, timeoutMs);
+      const n = urls.length;
+      const sendPart = (i) => getJson(fresh(urls[i]), timeoutMs);
       for (let i = 0; i < n - 1; i++) {
         const r = await sendPart(i);
         if (!r.ok) throw new Error(r.error || 'Грешка при изпращане');
@@ -300,6 +395,24 @@ const Sync = (() => {
 
   function pendingCount() { return Store.dirty.size; }
 
+  /**
+   * При излизане от приложението: ако е включено „качвай във фона“, подготвя заявката
+   * и я дава на Android, който я праща, когато има интернет.
+   */
+  async function queueBackground() {
+    const B = window.AndroidBridge;
+    if (!B || !B.queueUpload) return;
+    try {
+      if (!Settings.get('bgUpload') || kind() === 'supabase' || !configured() || !Store.dirty.size || !Store.meta.sid) { B.clearUpload(); return; }
+      const changes = Array.from(Store.dirty).slice(0, 3000).map(id => Store.getRaw(id)).filter(Boolean).map(clean);
+      const urls = await buildUrls('sync', { since: Store.meta.rev || 0, sid: Store.meta.sid, changes, pushOnly: true });
+      B.queueUpload(JSON.stringify(urls));
+    } catch (e) { /* не е страшно — ще се прати при следващото отваряне */ }
+  }
+  function cancelBackground() {
+    try { if (window.AndroidBridge && window.AndroidBridge.clearUpload) window.AndroidBridge.clearUpload(); } catch (e) { /* */ }
+  }
+
   const soon = debounce(() => { if (Settings.get('autoSync')) syncNow(false); }, 4000);
 
   function start() {
@@ -316,7 +429,8 @@ const Sync = (() => {
   }
 
   return {
-    state, start, syncNow, fetchPhoto, test, configured, pendingCount, urlProblem,
+    state, start, syncNow, fetchPhoto, test, configured, pendingCount, urlProblem, supaProblem, queueBackground, cancelBackground,
+    kind, KINDS,
     log, logLines: () => logLines.slice(),
     onChange: (fn) => listeners.add(fn),
     resetAndPull: async () => {

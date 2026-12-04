@@ -263,6 +263,8 @@ const Printer = (() => {
     if (el) el.remove();
     const hd = $('#print-map-head');
     if (hd) hd.remove();
+    const ps = $('#print-page-style');
+    if (ps) ps.remove();
     UI.popBack(cleanup);
   }
 
@@ -284,9 +286,9 @@ const Printer = (() => {
   }
 
   /** Печат на справка (таблица) */
-  function printHtml(html, title) {
+  function printHtml(html, title, cls) {
     cleanup();
-    const area = h('div', { id: 'print-area', html });
+    const area = h('div', { id: 'print-area', class: cls || null, html });
     area.prepend(h('button', { class: 'btn primary print-close', onclick: cleanup }, 'Готово, назад'));
     document.body.appendChild(area);
     document.body.classList.add('printing');

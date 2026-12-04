@@ -22,11 +22,16 @@ const TYPES = {
   slack:   { label: 'Резерв кабел',        plural: 'Резерви',  prefix: 'Р-',   color: '#8D6E63', short: '',    net: false, splitters: false },
   other:   { label: 'Друго',               plural: 'Други',    prefix: 'Д-',   color: '#546E7A', short: '',    net: false, splitters: false },
 };
+// на английски — латински съкращения за имената на новите обекти и значките
+if (typeof I18N !== 'undefined' && I18N.isEn()) {
+  const EN = { box: ['B-', 'B'], closure: ['SC-', 'SC'], cabinet: ['CAB-', 'CAB'], pole: ['P-', ''], manhole: ['MH-', ''], slack: ['SL-', ''], other: ['X-', ''] };
+  for (const [k, [prefix, short]] of Object.entries(EN)) Object.assign(TYPES[k], { prefix, short });
+}
 const TYPE_ORDER = ['box', 'client', 'closure', 'cabinet', 'odf', 'olt', 'pole', 'manhole', 'slack', 'other'];
 
 /** Полета по подразбиране — могат да се променят от Настройки → Полета */
 const DEFAULT_FIELDS = {
-  client:  ['Адрес', 'Телефон', 'ONT сериен №', 'ONT модел', 'Договор №', 'Абонамент', 'Сигнал (dBm)', 'VLAN', 'Бележка'],
+  client:  ['Адрес', 'Телефон', 'ONT сериен №', 'ONT модел', 'Договор №', 'Абонамент', 'VLAN', 'Бележка'],
   box:     ['Адрес', 'Модел', 'Монтирана на', 'Бележка'],
   closure: ['Адрес', 'Модел', 'Монтирана на', 'Бележка'],
   cabinet: ['Адрес', 'Модел', 'Бележка'],
@@ -38,6 +43,9 @@ const DEFAULT_FIELDS = {
   other:   ['Описание', 'Бележка'],
   cable:   ['Тип', 'Производител', 'Монтаж', 'Бележка'],
 };
+
+/** Колко дни изтритото стои в кошчето */
+const TRASH_DAYS = 30;
 
 /** Цветов код на влакната */
 const FIBER_SCHEMES = {
@@ -84,7 +92,7 @@ const LOSS = {
 /** Слоеве на картата по подразбиране */
 const DEFAULT_LAYERS = {
   box: true, client: true, closure: true, cabinet: true, odf: true, olt: true,
-  pole: true, manhole: true, slack: true, other: true, cables: true, labels: true,
+  pole: true, manhole: true, slack: true, other: true, cables: true, labels: true, cluster: true, planned: true,
 };
 
 /** Допълнителни слоеве върху картата (безплатни, без регистрация) */
@@ -164,6 +172,7 @@ function applyLayers(l) {
 /** Източници за картата */
 const TILE_SOURCES = {
   osm: { label: 'OpenStreetMap', url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, attr: '© OpenStreetMap' },
+  vector: { label: 'Векторна (OpenFreeMap) — може и без интернет', vector: true, max: 22 },
   hot: { label: 'OpenStreetMap (хуманитарна)', url: 'https://tile-{s}.openstreetmap.fr/hot/{z}/{x}/{y}.png', max: 19, attr: '© OpenStreetMap, HOT' },
   custom: { label: 'Друг адрес (въведи ръчно)', url: '', max: 20, attr: '' },
 };
@@ -172,6 +181,10 @@ const TILE_SOURCES = {
 
 const I = (d, extra) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" ${extra || ''}/></svg>`;
 const ICONS = {
+  qr: I('M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4zM13 13h2v2h-2zM15 15h2v2h-2zM13 17h2v2h-2zM17 17h2v2h-2zM19 19h2v2h-2zM15 19h2v2h-2zM17 13h2v2h-2zM19 15h2v2h-2z'),
+  repair: I('M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z'),
+  phone: I('M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1-9.4 0-17-7.6-17-17 0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1L6.6 10.8z'),
+  alert: I('M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z'),
   menu: I('M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z'),
   search: I('M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 9.5 16a6.5 6.5 0 0 0 4.2-1.6l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z'),
   plus: I('M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z'),
@@ -219,11 +232,11 @@ function markerSvg(type, opts) {
     case 'odf':
       return `<svg viewBox="0 0 32 32" width="32" height="32"><rect x="2" y="5" width="28" height="22" rx="3" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt('ODF', 10, 19.5)}</svg>`;
     case 'cabinet':
-      return `<svg viewBox="0 0 32 32" width="30" height="30"><rect x="5" y="3" width="22" height="26" rx="3" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt('ШК', 10, 20)}</svg>`;
+      return `<svg viewBox="0 0 32 32" width="30" height="30"><rect x="5" y="3" width="22" height="26" rx="3" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt(TYPES.cabinet.short, TYPES.cabinet.short.length > 2 ? 8 : 10, 20)}</svg>`;
     case 'closure':
-      return `<svg viewBox="0 0 32 32" width="28" height="28"><ellipse cx="16" cy="16" rx="13" ry="11" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt('М', 12, 20.5)}</svg>`;
+      return `<svg viewBox="0 0 32 32" width="28" height="28"><ellipse cx="16" cy="16" rx="13" ry="11" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt(TYPES.closure.short, TYPES.closure.short.length > 1 ? 10 : 12, TYPES.closure.short.length > 1 ? 20 : 20.5)}</svg>`;
     case 'box':
-      return `<svg viewBox="0 0 32 32" width="28" height="28"><rect x="4" y="4" width="24" height="24" rx="4" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt('К', 13, 21)}</svg>`;
+      return `<svg viewBox="0 0 32 32" width="28" height="28"><rect x="4" y="4" width="24" height="24" rx="4" fill="${c}" stroke="${stroke}" stroke-width="${sw}"/>${txt(TYPES.box.short, 13, 21)}</svg>`;
     case 'client':
       return `<svg viewBox="0 0 32 32" width="22" height="22"><circle cx="16" cy="16" r="13" fill="${c}" stroke="${stroke}" stroke-width="${sw + 0.5}"/><path d="M16 8.5 8.5 15h2.2v7.5h3.8v-5h3v5h3.8V15h2.2z" fill="#fff"/></svg>`;
     case 'pole':

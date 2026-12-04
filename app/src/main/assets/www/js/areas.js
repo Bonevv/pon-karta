@@ -177,7 +177,7 @@ const Areas = (() => {
               if (name) Store.save(Object.assign({}, a, { name }));
             } }),
             h('button', { class: 'icon-btn', title: 'Изтрий', html: ICONS.del, style: { color: '#D32F2F' }, onclick: async () => {
-              if (await confirmDialog(`Да махна ли района „${a.name}“? Обектите в него остават.`, 'Махни', true)) Store.remove(a.id);
+              if (await confirmDialog(`Да махна ли района „${a.name}“? Обектите в него остават.`, 'Махни', true)) { const batch = uid('del'); Store.remove(a.id, { batch }); Trash.undoToast('Районът е махнат', batch); }
             } })));
         });
         card.appendChild(ul);

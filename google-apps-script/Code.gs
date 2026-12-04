@@ -31,6 +31,10 @@ const PHOTOS_FOLDER_NAME = 'Снимки';
 const SHARDS = 16;
 const API = 2;
 const MAX_PART = 9000;
+const BACKUP_FOLDER_NAME = 'Архив';
+const BACKUP_DAYS = 7;    // архив за всеки от последните 7 дни
+const BACKUP_WEEKS = 5;   // + по един за всяка от последните 5 недели
+const TRASH_DAYS = 30;    // изтритите обекти могат да се върнат 30 дни
 
 // ------------------------------------------------------------------ вход
 
@@ -123,6 +127,131 @@ function handle_(req) {
   }
 }
 
+// ------------------------------------------------------------------ архив и кошче
+
+/**
+ * ПУСНЕТЕ ВЕДНЪЖ от редактора (Run → setupBackup): включва нощния архив.
+ * Всяка нощ около 3 часа данните се копират в „PON Карта/Архив/ГГГГ-ММ-ДД“.
+ * Пазят се последните 7 дни и по един архив за всяка от последните 5 недели.
+ * Снимките не се копират — те само се добавят и не се променят.
+ */
+function setupBackup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'nightly') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('nightly').timeBased().everyDays(1).atHour(3).create();
+  nightly();
+  Logger.log('Готово. Архивът ще се прави всяка нощ около 3 часа. Първият е направен сега.');
+}
+
+function nightly() {
+  backup_();
+  cleanupTrash_();
+}
+
+function backup_() {
+  var root = rootFolder_();
+  var it = root.getFoldersByName(BACKUP_FOLDER_NAME);
+  var arch = it.hasNext() ? it.next() : root.createFolder(BACKUP_FOLDER_NAME);
+  var day = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  var old = arch.getFoldersByName(day);
+  while (old.hasNext()) old.next().setTrashed(true);
+  var dest = arch.createFolder(day);
+  var names = ['meta.json', 'photos-index.json'];
+  for (var s = 0; s < SHARDS; s++) names.push(shardName_(s));
+  names.forEach(function (n) {
+    var f = fileByName_(n);
+    if (f) f.makeCopy(n, dest);
+  });
+  rotateBackups_(arch);
+}
+
+function rotateBackups_(arch) {
+  var list = [];
+  var it = arch.getFolders();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(f.getName())) list.push(f);
+  }
+  list.sort(function (a, b) { return a.getName() < b.getName() ? 1 : -1; });
+  var now = new Date().getTime();
+  list.forEach(function (f, i) {
+    if (i < BACKUP_DAYS) return;
+    var d = new Date(f.getName() + 'T12:00:00');
+    var ageDays = (now - d.getTime()) / 86400000;
+    if (d.getDay() === 0 && ageDays <= BACKUP_WEEKS * 7 + 1) return;
+    f.setTrashed(true);
+  });
+}
+
+/** Изтритите обекти пазят пълните си данни 30 дни (за кошчето). После остава само кратка бележка. */
+function cleanupTrash_() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var limit = new Date().getTime() - TRASH_DAYS * 86400000;
+    for (var s = 0; s < SHARDS; s++) {
+      var data = readShard_(s);
+      var changed = false;
+      for (var id in data) {
+        var o = data[id];
+        if (o && o.deleted && o.trash && (Number(o.updatedAt) || 0) < limit) {
+          delete o.trash;
+          changed = true;
+        }
+      }
+      if (changed) writeShard_(s, data);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Връща данните от архив, напр. restoreBackup('2026-12-01').
+ * Пуснете го от редактора само ако е изтрито нещо голямо по погрешка.
+ * Обектите от архива стават „най-нови“ и всички таблети ги получават при следваща синхронизация.
+ * Обектите, добавени след датата на архива, остават.
+ */
+function restoreBackup(day) {
+  if (!day) throw new Error('Напишете дата, напр. restoreBackup(\'2026-12-01\')');
+  var root = rootFolder_();
+  var archIt = root.getFoldersByName(BACKUP_FOLDER_NAME);
+  if (!archIt.hasNext()) throw new Error('Няма папка Архив');
+  var dIt = archIt.next().getFoldersByName(day);
+  if (!dIt.hasNext()) throw new Error('Няма архив за ' + day);
+  var src = dIt.next();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var meta = readMeta_();
+    var now = new Date().getTime();
+    var restored = 0;
+    for (var s = 0; s < SHARDS; s++) {
+      var it = src.getFilesByName(shardName_(s));
+      if (!it.hasNext()) continue;
+      var arch = JSON.parse(it.next().getBlob().getDataAsString('UTF-8') || '{}');
+      var live = readShard_(s);
+      for (var id in arch) {
+        var o = arch[id];
+        if (!o || o.deleted) continue;
+        meta.rev++;
+        o.rev = meta.rev;
+        o.updatedAt = now;
+        o.updatedBy = 'Архив ' + day;
+        live[id] = o;
+        meta.shardRev[s] = meta.rev;
+        restored++;
+      }
+      writeShard_(s, live);
+    }
+    writeMeta_(meta);
+    Logger.log('Върнати ' + restored + ' обекта от ' + day + '. Таблетите ще ги получат при следваща синхронизация.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 /** По желание: стартирайте ръчно от редактора, за да се създадат папките и да дадете разрешения. */
 function setup() {
   var meta = readMeta_();
@@ -171,6 +300,8 @@ function sync_(req) {
     }
     for (var key in touched) writeShard_(Number(key), cache[key]);
     if (accepted) writeMeta_(meta);
+    // качване от таблета във фона: не му връщаме нищо (ще изтегли при отваряне)
+    if (req.pushOnly) return { ok: true, sid: meta.sid, rev: meta.rev, accepted: accepted, objects: [] };
 
     var out = [];
     for (var k = 0; k < SHARDS; k++) {
@@ -241,8 +372,20 @@ function photosFolder_() {
 }
 
 function fileByName_(name) {
+  var props = PropertiesService.getScriptProperties();
+  var key = 'file:' + name;
+  var id = props.getProperty(key);
+  if (id) {
+    try {
+      var f = DriveApp.getFileById(id);
+      if (!f.isTrashed() && f.getName() === name) return f;
+    } catch (e) { /* файлът го няма — търсим по име */ }
+  }
   var it = rootFolder_().getFilesByName(name);
-  return it.hasNext() ? it.next() : null;
+  if (!it.hasNext()) return null;
+  var found = it.next();
+  props.setProperty(key, found.getId());
+  return found;
 }
 
 function readJson_(name, fallback) {
@@ -257,7 +400,10 @@ function writeJson_(name, obj) {
   var txt = JSON.stringify(obj);
   var f = fileByName_(name);
   if (f) f.setContent(txt);
-  else rootFolder_().createFile(name, txt, 'application/json');
+  else {
+    var nf = rootFolder_().createFile(name, txt, 'application/json');
+    PropertiesService.getScriptProperties().setProperty('file:' + name, nf.getId());
+  }
 }
 
 function readMeta_() {

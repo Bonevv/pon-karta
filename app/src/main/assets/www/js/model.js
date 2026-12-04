@@ -5,6 +5,8 @@ const Model = (() => {
 
   // ------------------------------------------------------------ общи
   function typeDef(node) { return TYPES[node && node.type] || TYPES.other; }
+  /** built (изградено, по подразбиране) / planned (планирано) / off (неактивно) */
+  function statusOf(o) { return o && (o.status === 'planned' || o.status === 'off') ? o.status : 'built'; }
   function isNet(node) { return !!(node && typeDef(node).net); }
 
   function nodeLabel(node) {
@@ -60,7 +62,24 @@ const Model = (() => {
   function incoming(nodeId) { return Store.cablesTo(nodeId); }
   function outgoing(nodeId) { return Store.cablesFrom(nodeId); }
   function feedCable(node) { const l = incoming(node.id); return l.length ? l[0] : null; }
-  function mainFiber(cable) { return cable && cable.main ? cable.main : 1; }
+  /**
+   * Влакното, по което реално идва сигналът към крайния обект на кабела.
+   * Обикновено е „основното“ (★), но ако то не е свързано, а е свързано друго — взимаме него.
+   */
+  function mainFiber(cable) {
+    if (!cable) return 1;
+    const map = cable.map || {};
+    const main = Number(cable.main) || 1;
+    if (map[main]) return main;
+    const mapped = Object.keys(map).filter(k => map[k]).map(Number).sort((a, b) => a - b);
+    if (mapped.length === 1) return mapped[0];
+    if (mapped.length > 1) {
+      const to = Store.get(cable.to);
+      const used = to ? mapped.filter(f => consumers(to, { t: 'f', c: cable.id, f }).length) : [];
+      if (used.length === 1) return used[0];
+    }
+    return main;
+  }
   function srcOf(cable, f) { return cable && cable.map ? cable.map[f] || null : null; }
 
   function cablePoints(cable) {
@@ -221,7 +240,7 @@ const Model = (() => {
     const start = Store.get(startId);
     const res = { chain: [], complete: false, oltPort: null, olt: null, loss: 0, length: 0, splitLoss: 0, cables: 0 };
     if (!start) return res;
-    res.chain.push({ node: start, info: [] });
+    res.chain.push({ node: start, info: [], sps: [] });
     if (start.type === 'olt') { res.olt = start; return res; }
 
     // откъде влиза сигналът в началния обект
@@ -237,6 +256,7 @@ const Model = (() => {
         const sp2 = findSplitter(start, inp.s);
         if (!sp2) { inp = null; break; }
         first.info.push(`← ${splitterTitle(sp2)}, ${portLabel(sp2, inp.p)}`);
+        first.sps.push({ sp: sp2, p: inp.p });
         res.splitLoss += portLoss(sp2, inp.p);
         inp = sp2.in;
       }
@@ -262,7 +282,7 @@ const Model = (() => {
       res.cables++;
       const P = Store.get(cable.from);
       if (!P) break;
-      const hop = { node: P, info: [], uncertain: false };
+      const hop = { node: P, info: [], uncertain: false, sps: [], via: null };
       res.chain.push(hop);
       const src = fiber != null ? srcOf(cable, fiber) : null;
 
@@ -284,6 +304,8 @@ const Model = (() => {
         const sp = findSplitter(P, s.s);
         if (!sp) { s = null; break; }
         hop.info.push(`${splitterTitle(sp)}, ${portLabel(sp, s.p)}`);
+        hop.sps.push({ sp, p: s.p });
+        hop.via = 'sp';
         res.splitLoss += portLoss(sp, s.p);
         s = sp.in;
       }
@@ -291,6 +313,7 @@ const Model = (() => {
         const c2 = Store.get(s.c);
         if (c2 && c2.to === P.id) {
           if (!hop.info.length) hop.info.push(`заварка → ${fiberText(s.f, c2.fibers)}`);
+          hop.inFiber = true;
           cable = c2;
           fiber = s.f;
           continue;
@@ -306,16 +329,17 @@ const Model = (() => {
     }
 
     res.loss = res.splitLoss + res.length / 1000 * LOSS.fiberPerKm + res.cables * LOSS.splice + LOSS.connectors;
+    // точното изчисление (типично / най-лошо) — виж optics.js
+    if (typeof Optics !== 'undefined') {
+      const b = Optics.budget(res);
+      res.budget = b;
+      res.loss = b.typ;
+    }
     return res;
   }
 
   function guessFiber(cable) {
-    if (!cable) return null;
-    const keys = Object.keys(cable.map || {});
-    if (cable.main && (cable.map || {})[cable.main]) return Number(cable.main);
-    if (keys.length === 1) return Number(keys[0]);
-    if (cable.main) return Number(cable.main);
-    return keys.length ? Number(keys[0]) : null;
+    return cable ? mainFiber(cable) : null;
   }
 
   // ------------------------------------------------------------ надолу
@@ -432,7 +456,7 @@ const Model = (() => {
   }
 
   return {
-    typeDef, isNet, nodeLabel, fiberColor, fiberText, fiberDot,
+    typeDef, statusOf, isNet, nodeLabel, fiberColor, fiberText, fiberDot,
     ratioDef, splitterPorts, portLoss, portLabel, splitterTitle, findSplitter,
     incoming, outgoing, feedCable, mainFiber, srcOf, cablePoints, cableGeoLength, cableLength, cableTitle,
     sameSrc, srcKey, parseSrcKey, srcText, consumers, consumerText, sourceOptions,

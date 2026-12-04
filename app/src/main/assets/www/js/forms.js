@@ -75,7 +75,7 @@ const Forms = (() => {
     init = init || {};
     const existing = id ? Store.get(id) : null;
     const node = existing ? JSON.parse(JSON.stringify(existing)) : {
-      id: uid('n'), kind: 'node', type: init.type || 'box', lat: init.lat, lng: init.lng, name: '', f: {}, photos: [], splitters: [],
+      id: uid('n'), kind: 'node', type: init.type || 'box', lat: init.lat, lng: init.lng, name: '', f: {}, photos: (init.photos || []).slice(), splitters: [],
     };
     if (!existing) {
       node.name = Model.nextName(node.type);
@@ -96,6 +96,8 @@ const Forms = (() => {
       len: feed0 ? feed0.len || '' : '',
       srcKey: feed0 ? Model.srcKey(Model.srcOf(feed0, Model.mainFiber(feed0))) : (init.srcKey || ''),
     };
+    feed.main0 = feed.main;
+    feed.srcKey0 = feed.srcKey;
     if (!existing && init.parentId && !init.srcKey) {
       // предложи първия свободен порт
       const p = Store.get(init.parentId);
@@ -113,6 +115,7 @@ const Forms = (() => {
     let dirty = false;
     const markDirty = () => { dirty = true; };
     let page;
+    const removedSp = new Set(); // сплитери, за чието изтриване вече е питано
 
     function parentNode() { return feed.parentId ? Store.get(feed.parentId) : null; }
 
@@ -140,9 +143,11 @@ const Forms = (() => {
         h('div', { class: 'card-title' }, 'Основни данни'),
         h('div', { class: 'row' }, field('Вид', typeSel), field(node.type === 'client' ? 'Име на клиента' : 'Име / номер', nameInp)));
       inputOf(nameInp).dataset.k = '__name';
+      if (Model.isNet(node) || node.type === 'client') main.appendChild(field('Състояние', statusSelect(node)));
 
       const fieldsList = cfg.fields[node.type] || [];
       for (const k of fieldsList) {
+        if (k === 'Сигнал (dBm)' && node.type === 'client') continue; // вече е „Измерено ниво“
         let inp;
         if (isLongField(k)) inp = h('textarea', { rows: 3 }, node.f[k] || '');
         else inp = textInput(node.f[k] || '', {
@@ -150,15 +155,24 @@ const Forms = (() => {
           inputmode: /телефон|dbm|№|vlan|дължина/i.test(k) ? (/телефон/i.test(k) ? 'tel' : 'decimal') : null,
         });
         inputOf(inp).dataset.k = k;
-        main.appendChild(field(k, inp));
+        if (/сериен|serial|mac/i.test(k)) {
+          const target = inputOf(inp);
+          const scanBtn = h('button', { type: 'button', class: 'icon-btn scan-btn', title: 'Сканирай', html: ICONS.qr, onclick: async () => {
+            const v = await Scanner.scan('Сканирайте баркода на ONT');
+            if (v) { target.value = v.trim(); markDirty(); }
+          } });
+          main.appendChild(field(k, h('div', { class: 'row', style: { alignItems: 'center', gap: '6px' } }, h('div', { class: 'grow' }, inp), scanBtn)));
+        } else main.appendChild(field(k, inp));
       }
       // полета със стойност, които вече не са в списъка
       for (const k of Object.keys(node.f)) {
         if (fieldsList.includes(k) || !node.f[k]) continue;
+        if (k === 'Сигнал (dBm)' && node.type === 'client') continue;
         const inp = textInput(node.f[k]);
         inputOf(inp).dataset.k = k;
         main.appendChild(field(k + ' (старо поле)', inp));
       }
+      if (node.type === 'client') main.appendChild(Optics.rxField(node));
       wrap.appendChild(main);
 
       // --- OLT
@@ -291,7 +305,7 @@ const Forms = (() => {
           type: 'button', class: 'btn small primary', html: ICONS.plus + ' Сплитер', onclick: () => {
             collect();
             const n = node.splitters.length + 1;
-            node.splitters.push({ id: uid('s'), name: 'С' + n, ratio: '8', _in: node.splitters.length ? '' : 'auto' });
+            node.splitters.push({ id: uid('s'), name: (I18N.isEn() ? 'S' : 'С') + n, ratio: '8', _in: node.splitters.length ? '' : 'auto' });
             markDirty();
             page.render();
           }
@@ -319,6 +333,7 @@ const Forms = (() => {
               type: 'button', class: 'icon-btn', html: ICONS.del, 'aria-label': 'Изтрий сплитера', onclick: async () => {
                 const used = existing ? Array.from({ length: Model.splitterPorts(sp) }, (_, k) => Model.consumers(existing, { t: 'sp', s: sp.id, p: k + 1 }).length).reduce((a, b) => a + b, 0) : 0;
                 if (used && !(await confirmDialog(`Към този сплитер има свързани ${used} обекта. Да се изтрие ли?`, 'Изтрий', true))) return;
+                removedSp.add(sp.id);
                 collect();
                 node.splitters.splice(i, 1);
                 markDirty();
@@ -376,6 +391,8 @@ const Forms = (() => {
       if (ports) node.ports = ports.value.split('\n').map(s => s.trim()).filter(Boolean);
       const tx = $('[data-tx]', root);
       if (tx) node.tx = tx.value.trim();
+      if (node.type === 'client') Optics.applyRx(root, node, existing);
+      applyStatus(root, node);
     }
 
     async function save(stay) {
@@ -391,11 +408,46 @@ const Forms = (() => {
       if (!t.splitters) clean.splitters = [];
       if (node.type !== 'olt') { delete clean.ports; delete clean.tx; }
 
+      // връзки към изтрит сплитер, към изход над новия брой (1:8 → 1:4) или към махнат PON порт
+      if (existing) {
+        const stale = (src) => {
+          if (!src) return false;
+          if (src.t === 'sp') {
+            const sp = clean.splitters.find(s => s.id === src.s);
+            return !sp || Number(src.p) > Model.splitterPorts(sp);
+          }
+          if (src.t === 'olt') return node.type !== 'olt' || !(clean.ports || []).map(String).includes(String(src.p));
+          return false;
+        };
+        const fix = [];
+        let count = 0, onlyRemoved = true;
+        for (const c of Model.outgoing(existing.id)) {
+          const bad = Object.keys(c.map || {}).filter(f => stale(c.map[f]));
+          if (!bad.length) continue;
+          fix.push({ id: c.id, bad });
+          count += bad.length;
+          bad.forEach(f => { if (!(c.map[f].t === 'sp' && removedSp.has(c.map[f].s))) onlyRemoved = false; });
+        }
+        const badIn = clean.splitters.filter(s => stale(s.in));
+        count += badIn.length;
+        if (badIn.some(s => !removedSp.has(s.in.s))) onlyRemoved = false;
+        if (count && !onlyRemoved &&
+          !(await confirmDialog(`${count === 1 ? '1 връзка сочи' : count + ' връзки сочат'} към изход, който вече го няма (махнат сплитер, по-малък сплитер или махнат PON порт). Тези връзки ще се изчистят. Продължи?`, 'Продължи', true))) return false;
+        fix.forEach(({ id, bad }) => {
+          const c2 = JSON.parse(JSON.stringify(Store.get(id)));
+          bad.forEach(f => delete c2.map[f]);
+          Store.save(c2);
+        });
+        badIn.forEach(s => { s.in = null; });
+      }
+
       // входящ кабел
       let cable = feed.cableId ? Store.get(feed.cableId) : null;
       if (t.net && node.type !== 'olt' && feed.parentId) {
-        if (!cable) cable = { id: uid('c'), kind: 'cable', from: feed.parentId, to: node.id, map: {}, path: [], f: {} };
+        if (!cable) cable = { id: uid('c'), kind: 'cable', from: feed.parentId, to: node.id, map: {}, path: [], f: {}, status: clean.status === 'planned' ? 'planned' : undefined };
         else cable = JSON.parse(JSON.stringify(cable));
+        if (!cable.status) delete cable.status;
+        if (clean.status !== 'planned' && cable.status === 'planned') delete cable.status; // изграденият обект не може да е на планиран кабел
         if (cable.from !== feed.parentId) { cable.from = feed.parentId; cable.map = {}; cable.path = []; }
         cable.fibers = Number(feed.fibers) || 1;
         cable.main = Number(feed.main) || 1;
@@ -405,11 +457,18 @@ const Forms = (() => {
         // премахни влакна извън броя
         for (const f of Object.keys(cable.map)) if (Number(f) > cable.fibers) delete cable.map[f];
         const src = Model.parseSrcKey(feed.srcKey);
+        const old = Number(feed.main0);
+        if (old && old !== cable.main && cable.map[old] && Model.srcKey(cable.map[old]) === feed.srcKey0) {
+          // смяна на използваното влакно: връзката се мести на новото, не остава на две места
+          delete cable.map[old];
+        }
         if (src) cable.map[cable.main] = src; else delete cable.map[cable.main];
         Store.save(cable);
         feed.cableId = cable.id;
+        feed.main0 = cable.main;
+        feed.srcKey0 = feed.srcKey;
       } else if (cable && (!feed.parentId || !t.net || node.type === 'olt')) {
-        Store.remove(cable.id);
+        Store.remove(cable.id, { batch: 'cab-' + node.id + '-' + Date.now() });
         cable = null;
         feed.cableId = null;
       }
@@ -419,13 +478,14 @@ const Forms = (() => {
       });
       // ако видът вече не е мрежов — махни кабелите
       if (!t.net && existing) {
-        for (const c of [...Model.incoming(node.id), ...Model.outgoing(node.id)]) Store.remove(c.id);
+        const batch = uid('del');
+        for (const c of [...Model.incoming(node.id), ...Model.outgoing(node.id)]) Store.remove(c.id, { batch });
       }
       Store.save(clean);
       dirty = false;
       node.splitters.forEach(s => {
         const cs = clean.splitters.find(x => x.id === s.id);
-        if (cs && cs.in && cable && cs.in.t === 'f' && cs.in.c === cable.id && cs.in.f === cable.main) s._in = 'auto';
+        if (cs && cs.in && cable && cs.in.t === 'f' && cs.in.c === cable.id && Number(cs.in.f) === Number(cable.main)) s._in = 'auto';
       });
       if (!stay) {
         page.close(true);
@@ -472,7 +532,8 @@ const Forms = (() => {
           h('div', { class: 'k' }, 'От'), h('div', { class: 'v' }, Model.nodeLabel(from)),
           h('div', { class: 'k' }, 'До'), h('div', { class: 'v' }, Model.nodeLabel(to))),
         field('Име / тип', name),
-        h('div', { class: 'row' }, field('Брой влакна', fibersSel), field('Дължина (м)', len)));
+        h('div', { class: 'row' }, field('Брой влакна', fibersSel), field('Дължина (м)', len)),
+        field('Състояние', statusSelect(c)));
       for (const k of cfg.fields.cable) {
         const inp = isLongField(k) ? h('textarea', { rows: 3 }, c.f[k] || '') : textInput(c.f[k] || '', { suggest: suggestions('cable', k) });
         inputOf(inp).dataset.k = k;
@@ -501,13 +562,14 @@ const Forms = (() => {
       if (fs) c.fibers = Number(fs.value) || 1;
       const ln = $('[data-len]', page.body);
       if (ln) c.len = ln.value.trim();
+      applyStatus(page.body, c);
     }
     async function saveC(stay) {
       collect();
       const removed = Object.keys(c.map || {}).filter(f => Number(f) > c.fibers);
       if (removed.length && !(await confirmDialog(`Влакна ${removed.join(', ')} са свързани, но са над новия брой. Връзките им ще се изтрият. Продължи?`, 'Продължи', true))) return false;
       removed.forEach(f => delete c.map[f]);
-      if (c.main > c.fibers) c.main = 1;
+      if (Number(c.main) > c.fibers) c.main = 1;
       Store.save(c);
       dirty = false;
       if (!stay) { page.close(true); Panels.openCable(c.id); toast('Запазено ✓'); }
@@ -536,7 +598,7 @@ const Forms = (() => {
       const n = Math.max(1, Number(c.fibers) || 1);
       const wrap = h('div');
       wrap.appendChild(h('div', { class: 'card' },
-        h('div', { class: 'hint' }, `За всяко влакно изберете към какво е свързано в „${Model.nodeLabel(from)}“ (изход на сплитер, PON порт или заварка към входящ кабел). Вдясно е какво захранва в „${Model.nodeLabel(to)}“.`),
+        h('div', { class: 'hint' }, `За всяко влакно изберете към какво е свързано в „${Model.nodeLabel(from)}“ (изход на сплитер, PON порт или заварка към входящ кабел). Вдясно е какво захранва в „${Model.nodeLabel(to)}“. Със ★ е влакното, което използва „${Model.nodeLabel(to)}“ — докоснете номера, за да го смените.`),
         h('div', { style: { height: '10px' } }),
         h('div', { class: 'btns' },
           h('button', { class: 'btn small', onclick: bulk }, 'Свържи по ред…'),
@@ -558,8 +620,12 @@ const Forms = (() => {
             toTxt = u.map(Model.consumerText).join(', ');
           }
         }
+        const isMain = f === Number(c.main || 1);
         card.appendChild(h('div', { class: 'frow' },
-          h('div', { class: 'fnum', html: Model.fiberDot(f, n) + f + (f === Number(c.main || 1) ? ' ★' : '') }),
+          h('div', {
+            class: 'fnum' + (isMain ? ' main' : ''), title: 'Използвано влакно', html: Model.fiberDot(f, n) + f + (isMain ? ' ★' : ''),
+            onclick: () => { if (!isMain) { c.main = f; dirty = true; page.render(); } }
+          }),
           h('div', { style: { flex: 1, minWidth: 0 } }, btn),
           h('div', { class: 'fto' }, toTxt)));
       }
@@ -591,6 +657,18 @@ const Forms = (() => {
         h('button', { class: 'btn', onclick: () => page.close() }, 'Отказ'),
         h('button', {
           class: 'btn primary', html: ICONS.check + ' Запази', onclick: () => {
+            // ★ е на несвързано влакно, а друго е свързано → ★ отива на него
+            if (!c.map[Number(c.main || 1)]) {
+              const auto = Model.mainFiber(Object.assign({}, c, { main: -1 }));
+              if (auto > 0) c.main = auto;
+            }
+            const oldMain = Number(c0.main || 1), newMain = Number(c.main || 1);
+            if (oldMain !== newMain && to && (to.splitters || []).some(s => s.in && s.in.t === 'f' && s.in.c === c.id && Number(s.in.f) === oldMain)) {
+              // сплитерът в крайния обект взимаше от старото влакно — местим го на новото
+              const t2 = JSON.parse(JSON.stringify(to));
+              t2.splitters.forEach(s => { if (s.in && s.in.t === 'f' && s.in.c === c.id && Number(s.in.f) === oldMain) s.in.f = newMain; });
+              Store.save(t2);
+            }
             Store.save(c);
             dirty = false;
             page.close(true);
@@ -635,10 +713,11 @@ const Forms = (() => {
     if (cabs.length) msg += `\n\nЩе се изтрият и ${cabs.length} кабела към/от него.`;
     if (down) msg += `\n${down} клиента след него ще останат без връзка.`;
     if (!(await confirmDialog(msg, 'Изтрий', true))) return false;
-    cabs.forEach(c => Store.remove(c.id));
-    Store.remove(id);
+    const batch = uid('del');
+    cabs.forEach(c => Store.remove(c.id, { batch }));
+    Store.remove(id, { batch });
     UI.closeSheet();
-    toast('Изтрито');
+    Trash.undoToast(`„${Model.nodeLabel(n)}“ е изтрит`, batch);
     return true;
   }
 
@@ -647,9 +726,10 @@ const Forms = (() => {
     if (!c) return false;
     const aff = Model.cableAffected(c).length;
     if (!(await confirmDialog(`Да се изтрие ли кабелът „${Model.cableTitle(c)}“?` + (aff ? `\n\n${aff} клиента ще останат без връзка.` : ''), 'Изтрий', true))) return false;
-    Store.remove(id);
+    const batch = uid('del');
+    Store.remove(id, { batch });
     UI.closeSheet();
-    toast('Изтрито');
+    Trash.undoToast('Кабелът е изтрит', batch);
     return true;
   }
 

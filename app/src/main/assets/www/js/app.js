@@ -12,6 +12,12 @@ const App = (() => {
 
   /** Бутон „+“: избор на вид → място → форма */
   async function add() {
+    const how = await chooseDialog('Добави', [
+      { label: 'Посочи на картата', sub: 'с кръстчето', value: 'map', icon: ICONS.locate },
+      { label: 'Снимай и добави', sub: 'мястото се взима от GPS в момента на снимката', value: 'photo', icon: ICONS.camera },
+    ]);
+    if (!how) return;
+    if (how === 'photo') { PhotoAdd.start(); return; }
     const type = await chooseType('Какво добавяте?');
     if (!type) return;
     UI.closeSheet();
@@ -36,6 +42,7 @@ const App = (() => {
   function paintSync(st) {
     const btn = $('#btn-sync');
     const badge = $('#sync-badge');
+    btn.hidden = Sync.kind() === 'local';
     btn.classList.remove('ok', 'error', 'syncing');
     let icon = ICONS.cloudOff;
     if (st.status === 'syncing') { icon = ICONS.sync; btn.classList.add('syncing'); }
@@ -52,7 +59,7 @@ const App = (() => {
 
   async function syncButton() {
     if (!Sync.configured()) {
-      if (await confirmDialog('Синхронизацията с Google Drive не е настроена. Да отворя ли настройките?', 'Настройки')) Pages.settings();
+      if (await confirmDialog('Синхронизацията още не е настроена. Да отворя ли настройките?', 'Настройки')) Pages.settings();
       return;
     }
     if (Sync.state.status === 'error') toast(Sync.state.error, 'error');
@@ -68,6 +75,7 @@ const App = (() => {
 
     try {
       await Store.load();
+      Store.purgeTrash();
     } catch (e) {
       console.error(e);
       $('#loading').innerHTML = '<div style="padding:24px;text-align:center">Паметта на приложението не може да се отвори.<br>Рестартирайте приложението.</div>';
@@ -85,9 +93,11 @@ const App = (() => {
     $('#btn-add').addEventListener('click', add);
 
     Areas.paintBar();
+    Outage.paintBanner();
     Store.onChange(() => {
       MapView.render();
       Areas.paintBar();
+      Outage.paintBanner();
       UI.refreshSheet();
       UI.refreshPages();
     });
@@ -96,15 +106,23 @@ const App = (() => {
     paintSync(Sync.state);
 
     window.addEventListener('resize', debounce(() => { UI.updateSheetHeight(); MapView.map().invalidateSize(); }, 150));
-    window.onAppResume = () => { if (Settings.get('autoSync') && Sync.configured()) Sync.syncNow(false); };
-    window.onAppPause = () => {};
+    window.onAppResume = () => { Sync.cancelBackground(); if (Settings.get('autoSync') && Sync.configured()) Sync.syncNow(false); };
+    window.onAppPause = () => { Sync.queueBackground(); };
 
     $('#loading').remove();
+    // уеб версията: файловете се пазят за работа без интернет и може да се „инсталира“
+    if (!Native.has() && 'serviceWorker' in navigator && (location.protocol === 'https:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) {
+      navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
+    }
     if (!Settings.get('onboarded')) Pages.onboarding();
     Updater.auto();
   }
 
-  return { boot, add, addFromNode };
+  return { boot, add, addFromNode, chooseType };
 })();
+
+// Chrome/Edge: бутон „Инсталирай“ в менюто вместо в адресната лента
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installPrompt = e; });
+window.addEventListener('appinstalled', () => { window.__installPrompt = null; toast('Инсталирано ✓'); });
 
 document.addEventListener('DOMContentLoaded', App.boot);

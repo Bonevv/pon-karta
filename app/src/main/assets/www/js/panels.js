@@ -36,6 +36,7 @@ const Panels = (() => {
     // полета, които вече не са в настройките, но имат стойност
     for (const [k, v] of Object.entries(n.f || {})) {
       if (fieldsList.includes(k) || v == null || String(v).trim() === '') continue;
+      if (k === 'Сигнал (dBm)' && n.type === 'client') continue;
       rows.push(h('div', { class: 'k' }, k), h('div', { class: 'v' }, String(v)));
     }
     if (!rows.length) return null;
@@ -80,17 +81,13 @@ const Panels = (() => {
       }
     }
     const olt = tr.olt;
-    const tx = olt && olt.tx !== '' && olt.tx != null ? parseFloat(String(olt.tx).replace(',', '.')) : NaN;
-    const where = n.type === 'client' ? 'при клиента' : 'на входа';
-    const lossTxt = `Очаквано затихване ≈ ${fmtNum(tr.loss, 1)} dB` + (!isNaN(tx) ? ` · ниво ${where} ≈ ${fmtNum(tx - tr.loss, 1)} dBm` : '') +
-      ` · общо ${fmtLen(tr.length)} оптика`;
     const status = tr.complete
       ? h('div', { class: 'alert ok' }, h('span', { class: 'grow' }, `Пълен път до ${Model.nodeLabel(olt)}, PON порт ${tr.oltPort}`))
       : h('div', { class: 'alert' }, h('span', { class: 'grow' }, tr.olt ? 'Пътят е непълен — липсват данни за някои връзки (в оранжево).' : 'Пътят не стига до OLT — свържете горните обекти.'));
     return h('div', { class: 'sec' },
       h('div', { class: 'sec-title' }, h('span', { class: 'grow' }, title || 'Път до OLT'),
         h('button', { class: 'btn small ghost', html: ICONS.route + ' На картата', onclick: () => { MapView.highlight(tr); } })),
-      chain, status, h('div', { class: 'loss hint' }, lossTxt));
+      chain, status, Optics.section(n, tr), h('div', { class: 'loss hint' }, `Общо ${fmtLen(tr.length)} оптика до OLT`));
   }
 
   // ------------------------------------------------------------ сплитери и портове
@@ -147,6 +144,19 @@ const Panels = (() => {
         h('span', { class: 'tbadge', style: { background: cons.length ? '#6A1B9A' : '#9AA4B2' } }, 'PON'),
         h('div', { class: 'grow' }, h('div', { class: 't1' }, `Порт ${p}`),
           h('div', { class: 't2' }, cons.length ? `${where} · ${clients.length} клиента` : 'свободен — докоснете, за да свържете обект')),
+        h('button', {
+          class: 'btn small ghost', title: 'Мощност на порта', onclick: async (e) => {
+            e.stopPropagation();
+            const cur = (n.portTx || {})[p];
+            const v = await promptDialog(`Мощност на порт ${p}, dBm`, cur != null ? String(cur) : (n.tx || ''), 'Запази', 'Ако е празно — важи общата за OLT.');
+            if (v === null) return;
+            const n2 = JSON.parse(JSON.stringify(Store.get(n.id)));
+            n2.portTx = n2.portTx || {};
+            const x = Optics.num(v);
+            if (isNaN(x)) delete n2.portTx[p]; else n2.portTx[p] = x;
+            Store.save(n2);
+          }
+        }, (n.portTx && n.portTx[p] != null ? fmtNum(n.portTx[p], 1) : (n.tx ? fmtNum(Optics.num(n.tx), 1) : '—')) + ' dBm'),
         h('span', { class: 'arrow' }, '›')));
     }
     sec.appendChild(ul);
@@ -275,7 +285,7 @@ const Panels = (() => {
 
     body.appendChild(h('div', { class: 'p-head' },
       h('div', { class: 'p-icon', html: markerSvg(n.type) }),
-      h('div', { class: 'p-title' }, h('div', { class: 'p-name' }, Model.nodeLabel(n)), h('div', { class: 'p-type' }, t.label)),
+      h('div', { class: 'p-title' }, h('div', { class: 'p-name' }, Model.nodeLabel(n)), h('div', { class: 'p-type' }, t.label, statusChip(n))),
       h('button', { class: 'icon-btn p-close', html: ICONS.close, 'aria-label': 'Затвори', onclick: () => UI.closeSheet() })));
 
     const actions = h('div', { class: 'p-actions' },
@@ -289,6 +299,8 @@ const Panels = (() => {
       act(ICONS.print, 'Печат', () => printNode(n.id)),
       act(ICONS.move, 'Премести', () => Forms.moveNode(n.id)),
       Model.isNet(n) ? act(ICONS.link, 'Кабел към…', () => Forms.newCableFrom(n.id)) : null,
+      Model.isNet(n) && n.type !== 'client' && (Model.incoming(n.id).length || Model.outgoing(n.id).length) ? act(ICONS.list, 'Схема', () => SpliceDiagram.open(n.id)) : null,
+      Model.isNet(n) && n.type !== 'client' ? act(ICONS.alert, 'Авария', () => Outage.fromNode(n.id)) : null,
       act(ICONS.del, 'Изтрий', () => Forms.deleteNode(n.id), 'danger'));
     body.appendChild(actions);
 
@@ -304,7 +316,7 @@ const Panels = (() => {
       body.appendChild(traceSection(n) || h('div'));
     } else if (n.type === 'olt') {
       body.appendChild(kvSection(n, cfg.fields.olt) || h('div'));
-      if (n.tx) body.appendChild(h('div', { class: 'hint' }, `Мощност на PON порта: ${n.tx} dBm`));
+      if (n.tx) body.appendChild(h('div', { class: 'hint' }, `Мощност на PON портовете: ${n.tx} dBm (за отделен порт — докоснете „dBm“ до него)`));
       body.appendChild(photosSection(n) || h('div'));
       body.appendChild(oltPortsSection(n));
       body.appendChild(outgoingSection(n) || h('div'));
@@ -315,6 +327,7 @@ const Panels = (() => {
       body.appendChild(splittersSection(n) || h('div'));
       body.appendChild(feedSection(n) || h('div'));
       body.appendChild(traceSection(n) || h('div'));
+      body.appendChild(Optics.diagnosis(n) || h('div'));
       body.appendChild(outgoingSection(n) || h('div'));
       body.appendChild(splicesSection(n) || h('div'));
       body.appendChild(downstreamSection(n) || h('div'));
@@ -357,13 +370,14 @@ const Panels = (() => {
     body.appendChild(h('div', { class: 'p-head' },
       h('div', { class: 'p-icon', html: ICONS.cable, style: { color: '#1565C0' } }),
       h('div', { class: 'p-title' }, h('div', { class: 'p-name' }, c.name || 'Кабел'),
-        h('div', { class: 'p-type' }, `${fibersTxt(c.fibers)} · ${fmtLen(Model.cableLength(c))}${c.len ? '' : ' (по картата)'}`)),
+        h('div', { class: 'p-type' }, `${fibersTxt(c.fibers)} · ${fmtLen(Model.cableLength(c))}${c.len ? '' : ' (по картата)'}`, statusChip(c))),
       h('button', { class: 'icon-btn p-close', html: ICONS.close, onclick: () => UI.closeSheet() })));
 
     body.appendChild(h('div', { class: 'p-actions' },
       act(ICONS.edit, 'Редактирай', () => Forms.editCable(c.id), 'primary'),
       act(ICONS.list, 'Влакна', () => Forms.fiberTable(c.id)),
       act(ICONS.route, 'Трасе', () => Forms.drawRoute(c.id)),
+      act(ICONS.alert, 'Авария', () => Outage.open({ t: 'cable', id: c.id })),
       act(ICONS.del, 'Изтрий', () => Forms.deleteCable(c.id), 'danger')));
 
     body.appendChild(h('div', { class: 'sec' },
@@ -391,6 +405,8 @@ const Panels = (() => {
     }
     sec.appendChild(ul);
     body.appendChild(sec);
+
+    body.appendChild(Optics.repairsSection(c));
 
     const aff = Model.cableAffected(c);
     const asec = h('div', { class: 'sec' }, h('div', { class: 'sec-title' }, `При прекъсване остават без сигнал: ${aff.length} клиента`));

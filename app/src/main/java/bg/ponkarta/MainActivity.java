@@ -27,6 +27,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import com.google.mlkit.vision.barcode.common.Barcode;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanner;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
+
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -53,6 +58,13 @@ import javax.net.ssl.SSLException;
  * Тук са само нещата, които изискват Android: GPS, камера, запис на файлове, споделяне.
  */
 public class MainActivity extends Activity {
+    /** Езикът, избран в приложението (сменя се от JS) */
+    static volatile boolean EN = false;
+
+    static String tr(String bg, String en) {
+        return EN ? en : bg;
+    }
+
 
     static final String HOST = "appassets.androidplatform.net";
     static final String START_URL = "https://" + HOST + "/www/index.html";
@@ -194,7 +206,7 @@ public class MainActivity extends Activity {
                 if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
                     pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 }
-                intent = Intent.createChooser(pick, image ? "Избери снимка" : "Избери файл");
+                intent = Intent.createChooser(pick, image ? tr("Избери снимка", "Choose a photo") : tr("Избери файл", "Choose a file"));
             }
             try {
                 startActivityForResult(intent, REQ_FILE);
@@ -202,7 +214,7 @@ public class MainActivity extends Activity {
                 fileCallback = null;
                 cameraLaunched = false;
                 callback.onReceiveValue(null);
-                toast("Няма приложение за това действие");
+                toast(tr("Няма приложение за това действие", "No app can do this"));
             }
             return true;
         }
@@ -340,9 +352,9 @@ public class MainActivity extends Activity {
                 i.putExtra(Intent.EXTRA_SUBJECT, title);
                 i.putExtra(Intent.EXTRA_TEXT, text);
                 try {
-                    startActivity(Intent.createChooser(i, "Сподели"));
+                    startActivity(Intent.createChooser(i, tr("Сподели", "Share")));
                 } catch (Exception e) {
-                    toast("Няма приложение за споделяне");
+                    toast(tr("Няма приложение за споделяне", "No app to share with"));
                 }
             });
         }
@@ -485,7 +497,7 @@ public class MainActivity extends Activity {
                     }
                     if (!canInstall()) {
                         pendingInstall = out;
-                        toast("Разрешете инсталиране от PON Карта и се върнете назад");
+                        toast(tr("Разрешете инсталиране от PON Карта и се върнете назад", "Allow installing from PON Map and go back"));
                         try {
                             startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:" + getPackageName())), REQ_INSTALL_PERM);
@@ -515,7 +527,7 @@ public class MainActivity extends Activity {
                             .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
                             .build());
                 } catch (Exception e) {
-                    toast("Печатът не може да започне");
+                    toast(tr("Печатът не може да започне", "Printing cannot start"));
                 }
             });
         }
@@ -529,6 +541,56 @@ public class MainActivity extends Activity {
         public void exitApp() {
             runOnUiThread(MainActivity.this::finish);
         }
+
+        /**
+         * Сканиране на QR код или баркод (скенерът на Google Play услугите — без разрешение за камерата).
+         * Резултатът: window.__scanDone(id, текст, грешка)
+         */
+        @JavascriptInterface
+        public void setLang(String lang) {
+            EN = "en".equals(lang);
+        }
+
+        /** Подготвените заявки се пращат от Android, когато има интернет (и приложението е затворено) */
+        @JavascriptInterface
+        public void queueUpload(final String urlsJson) {
+            UploadJob.queue(getApplicationContext(), urlsJson);
+        }
+
+        @JavascriptInterface
+        public void clearUpload() {
+            UploadJob.clear(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public double lastBackgroundUpload() {
+            return (double) UploadJob.lastDone(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void scanCode(final String id) {
+            runOnUiThread(() -> {
+                try {
+                    GmsBarcodeScannerOptions opts = new GmsBarcodeScannerOptions.Builder()
+                            .setBarcodeFormats(Barcode.FORMAT_ALL_FORMATS)
+                            .enableAutoZoom()
+                            .build();
+                    GmsBarcodeScanner scanner = GmsBarcodeScanning.getClient(MainActivity.this, opts);
+                    scanner.startScan()
+                            .addOnSuccessListener(b -> scanDone(id, b.getRawValue(), null))
+                            .addOnCanceledListener(() -> scanDone(id, null, "cancel"))
+                            .addOnFailureListener(e -> scanDone(id, null, e.getMessage() == null ? "error" : e.getMessage()));
+                } catch (Throwable t) {
+                    scanDone(id, null, "Скенерът не е наличен на това устройство");
+                }
+            });
+        }
+    }
+
+    private void scanDone(String id, String value, String err) {
+        js("window.__scanDone && window.__scanDone(" + JSONObject.quote(id) + ", "
+                + (value == null ? "null" : JSONObject.quote(value)) + ", "
+                + (err == null ? "null" : JSONObject.quote(err)) + ")");
     }
 
     private boolean canInstall() {
@@ -564,7 +626,7 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Exception e) {
-            toast("Не може да се отвори връзката");
+            toast(tr("Не може да се отвори връзката", "Cannot open the link"));
         }
     }
 

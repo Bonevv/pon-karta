@@ -158,12 +158,51 @@ const Store = (() => {
     return o;
   }
 
-  function remove(id) {
+  /**
+   * Изтриване. Записът остава като „изтрит“, за да разберат и другите таблети.
+   * 30 дни пази и пълните си данни (trash), за да може да се върне от Кошчето.
+   * opts.batch — общ номер за неща, изтрити заедно (обект + кабелите му)
+   * opts.noTrash — без кошче (напр. примерните данни)
+   */
+  function remove(id, opts) {
+    opts = opts || {};
     const prev = objs.get(id);
-    if (!prev) return;
+    if (!prev || prev.deleted) return;
     const o = { id, kind: prev.kind, deleted: true, createdAt: prev.createdAt };
     if (prev.kind === 'node') { o.name = prev.name; o.type = prev.type; }
+    if (!opts.noTrash) {
+      const copy = Object.assign({}, prev);
+      ['rev', 'trash', 'batch', 'deletedAt', 'deletedBy'].forEach(k => delete copy[k]);
+      o.trash = copy;
+      o.batch = opts.batch || uid('del');
+      o.deletedAt = Date.now();
+      o.deletedBy = Settings.get('userName') || '';
+    }
     save(o);
+  }
+
+  /** Връща изтрит запис от кошчето */
+  function restore(id) {
+    const o = objs.get(id);
+    if (!o || !o.deleted || !o.trash) return null;
+    return save(Object.assign({}, o.trash));
+  }
+
+  /** Записите в кошчето (последните 30 дни) */
+  function trash() {
+    const limit = Date.now() - TRASH_DAYS * 86400000;
+    return Array.from(objs.values()).filter(o => o.deleted && o.trash && (o.deletedAt || o.updatedAt || 0) > limit);
+  }
+
+  /** Старите копия в кошчето се махат от таблета (сървърът прави същото) */
+  function purgeTrash() {
+    const limit = Date.now() - TRASH_DAYS * 86400000;
+    for (const o of objs.values()) {
+      if (o.deleted && o.trash && (o.deletedAt || o.updatedAt || 0) < limit) {
+        delete o.trash;
+        persistObj(o);
+      }
+    }
   }
 
   /** Запис, дошъл от сървъра — не се маркира като непратен */
@@ -221,7 +260,7 @@ const Store = (() => {
   }
 
   return {
-    load, save, remove, putRemote, markAllDirty, importObjs,
+    load, save, remove, restore, trash, purgeTrash, putRemote, markAllDirty, importObjs,
     get,
     getRaw: (id) => objs.get(id) || null,
     nodes: () => Array.from(objs.values()).filter(o => o.kind === 'node' && !o.deleted),

@@ -55,7 +55,13 @@ const UI = (() => {
     sheet().classList.remove('open', 'expanded');
     if (st.onClose) st.onClose();
     updateSheetHeight();
+    const once = closeOnce.splice(0);
+    once.forEach(fn => { try { fn(); } catch (e) { console.error(e); } });
   }
+
+  /** Еднократно: когато долният панел се затвори (напр. за да се покаже отново скрита страница) */
+  const closeOnce = [];
+  function onSheetClose(fn) { closeOnce.push(fn); }
 
   function toggleExpand() { sheet().classList.toggle('expanded'); updateSheetHeight(); }
 
@@ -247,7 +253,7 @@ const UI = (() => {
 
   return {
     pushBack, popBack, handleBack,
-    openSheet, refreshSheet, closeSheet, toggleExpand, hideSheetTemporarily, updateSheetHeight,
+    openSheet, refreshSheet, closeSheet, onSheetClose, toggleExpand, hideSheetTemporarily, updateSheetHeight,
     sheetInfo: () => sheetState,
     openPage, refreshPages, closeAllPages, pages: () => pages,
     pickSource, pickNodeFromList, viewPhotos,

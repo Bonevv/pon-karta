@@ -10,6 +10,10 @@ const MapView = (() => {
   let selectedId = null;
   const dots = new Map();          // клиенти като точки (при отдалечен изглед)
   let dotLayer = null, dotRenderer = null;
+  const bubbles = new Map();       // групи клиенти: кръгче с брой
+  let bubbleLayer = null;
+  let repairLayer = null;          // снадки и ремонти по кабелите
+  const REPAIR_ZOOM = 15;
   const CLIENT_ICON_ZOOM = 17;     // от това приближение клиентите са иконки
   let nodeInfo = null;             // кеш: свободни портове и връзка за всеки обект (смята се при промяна на данните)
   let mode = null;
@@ -44,6 +48,8 @@ const MapView = (() => {
     dotLayer = L.layerGroup().addTo(map);
     focusLayer = L.layerGroup().addTo(map);
     hlLayer = L.layerGroup().addTo(map);
+    repairLayer = L.layerGroup().addTo(map);
+    bubbleLayer = L.layerGroup().addTo(map);
     markerLayer = L.layerGroup().addTo(map);
     tempLayer = L.layerGroup().addTo(map);
     meLayer = L.layerGroup().addTo(map);
@@ -53,6 +59,7 @@ const MapView = (() => {
       Settings.set('view', { lat: c.lat, lng: c.lng, zoom: map.getZoom() });
     }, 600));
     map.on('zoomend', updateLabels);
+    map.on('zoomend', () => paintRepairs());
     // показваме само маркерите около видимата част — картата се мести по-леко
     map.on('moveend zoomend', debounce(renderMarkers, 60));
     map.on('click', onMapClick);
@@ -64,9 +71,27 @@ const MapView = (() => {
     }
   }
 
+  let tilesReq = 0;
   function setTiles() {
-    if (tiles) map.removeLayer(tiles);
+    const req = ++tilesReq;
     const key = Settings.get('tiles') || 'osm';
+    if (key === 'vector') {
+      OfflineMap.layer().then(l => {
+        if (req !== tilesReq) return;
+        if (tiles) map.removeLayer(tiles);
+        tiles = l.addTo(map);
+      }).catch(e => {
+        if (req !== tilesReq) return;
+        toast(e.message + '. Показвам обикновената карта.', 'error');
+        rasterTiles('osm');
+      });
+      return;
+    }
+    rasterTiles(key);
+  }
+
+  function rasterTiles(key) {
+    if (tiles) map.removeLayer(tiles);
     const src = TILE_SOURCES[key] || TILE_SOURCES.osm;
     const url = key === 'custom' ? (Settings.get('tileUrl') || TILE_SOURCES.osm.url) : src.url;
     tiles = L.tileLayer(url, {
@@ -108,7 +133,7 @@ const MapView = (() => {
     const badge = ps && ps.total ? `<span class="mk-badge${ps.free ? '' : ' full'}">${ps.free}</span>` : '';
     const label = n.name ? `<span class="mk-label">${esc(n.name)}</span>` : '';
     return L.divIcon({
-      className: 'mk mk-' + n.type + (selected ? ' selected' : ''),
+      className: 'mk mk-' + n.type + (selected ? ' selected' : '') + (n.status === 'planned' ? ' st-planned' : n.status === 'off' ? ' st-off' : ''),
       html: `<div class="mk-wrap">${svg}${badge}${label}</div>`,
       iconSize: [w, hh],
       iconAnchor: [w / 2, hh / 2],
@@ -127,6 +152,15 @@ const MapView = (() => {
 
   /** Стил на кабела според режима. null = да не се рисува */
   function cableStyle(c, mode, ponColors) {
+    const st = cableStyle0(c, mode, ponColors);
+    if (!st) return null;
+    const status = Model.statusOf(c);
+    if (status === 'planned') return Object.assign({}, st, { dashArray: isDrop(c) ? '2 6' : '10 8', opacity: Math.min(0.8, st.opacity + 0.1) });
+    if (status === 'off') return Object.assign({}, st, { color: '#9E9E9E', opacity: 0.6 });
+    return st;
+  }
+
+  function cableStyle0(c, mode, ponColors) {
     const drop = isDrop(c);
     if (mode === 'hidden') return null;
     if (mode === 'all') {
@@ -194,22 +228,76 @@ const MapView = (() => {
         nodeInfo.set(n.id, { n, ps, warn: Model.isNet(n) && !Model.isConnected(n) });
       }
     }
+    // групиране на клиентите: отдалечено — по квадрати 64 px; отблизо — само тези, които се застъпват
+    const clusterOn = layers.cluster !== false;
+    const cell = !clusterOn ? 0 : zoom < 15 ? 80 : asDots ? 64 : zoom < 20 ? 26 : 0;
+    const groups = new Map();
+    const singles = [];
+    if (clusterOn) {
+      for (const info of nodeInfo.values()) {
+        const n = info.n;
+        if (n.type !== 'client' || !layers.client || n.id === selectedId) continue;
+        if (layers.planned === false && n.status === 'planned') continue;
+        if (typeof n.lat !== 'number' || typeof n.lng !== 'number') continue;
+        if (!view.contains([n.lat, n.lng])) continue;
+        let key;
+        if (cell) {
+          const p = map.project([n.lat, n.lng], zoom);
+          key = Math.floor(p.x / cell) + ':' + Math.floor(p.y / cell);
+        } else {
+          key = n.lat.toFixed(6) + ',' + n.lng.toFixed(6); // съвсем на едно място (напр. блок)
+        }
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(info);
+      }
+      for (const list of groups.values()) if (list.length === 1) singles.push(list[0].n.id);
+    }
+    const singleSet = new Set(singles);
+    const seenBubbles = new Set();
+    if (clusterOn) {
+      for (const [key, list] of groups) {
+        if (list.length < 2) continue;
+        let lat = 0, lng = 0, warn = false;
+        for (const i of list) { lat += i.n.lat; lng += i.n.lng; if (i.warn) warn = true; }
+        lat /= list.length; lng /= list.length;
+        const bkey = zoom + '|' + key;
+        seenBubbles.add(bkey);
+        const sig = list.length + '|' + warn + '|' + lat.toFixed(6) + '|' + lng.toFixed(6);
+        const cur = bubbles.get(bkey);
+        if (cur && cur.sig === sig) { cur.list = list; continue; }
+        if (cur) bubbleLayer.removeLayer(cur.marker);
+        const rec = { list, sig };
+        const mk = L.marker([lat, lng], { icon: bubbleIcon(list.length, warn), zIndexOffset: 400, keyboard: false });
+        mk.on('click', (e) => { L.DomEvent.stopPropagation(e); onBubble(rec.list); });
+        mk.addTo(bubbleLayer);
+        rec.marker = mk;
+        bubbles.set(bkey, rec);
+      }
+    }
+    for (const [k, b] of bubbles) {
+      if (!seenBubbles.has(k)) { bubbleLayer.removeLayer(b.marker); bubbles.delete(k); }
+    }
+
     for (const info of nodeInfo.values()) {
       const n = info.n;
       if (!layers[n.type]) continue;
+      if (layers.planned === false && n.status === 'planned' && n.id !== selectedId) continue;
       if (typeof n.lat !== 'number' || typeof n.lng !== 'number') continue;
       const sel = n.id === selectedId;
       const warn = info.warn;
+      if (clusterOn && n.type === 'client' && !sel && !singleSet.has(n.id)) continue; // в кръгче е или е извън изгледа
       if (n.type === 'client' && asDots && !sel) {
         seenDots.add(n.id);
-        const dsig = n.lat + '|' + n.lng + '|' + warn;
+        const status = Model.statusOf(n);
+        const dsig = n.lat + '|' + n.lng + '|' + warn + '|' + status;
         const d = dots.get(n.id);
         if (d && d.sig === dsig) continue;
         if (d) dotLayer.removeLayer(d.dot);
         const id = n.id;
         const dot = L.circleMarker([n.lat, n.lng], {
           renderer: dotRenderer, radius: zoom >= 15 ? 5 : 3.5, weight: 1.5,
-          color: warn ? '#D50000' : '#FFFFFF', fillColor: TYPES.client.color, fillOpacity: 1,
+          color: warn ? '#D50000' : status === 'planned' ? TYPES.client.color : '#FFFFFF',
+          fillColor: status === 'off' ? '#9E9E9E' : status === 'planned' ? '#FFFFFF' : TYPES.client.color, fillOpacity: 1,
         });
         dot.on('click', (e) => { L.DomEvent.stopPropagation(e); onMarkerClick(id); });
         dot.addTo(dotLayer);
@@ -219,7 +307,7 @@ const MapView = (() => {
       if (!sel && !view.contains([n.lat, n.lng])) continue;
       seen.add(n.id);
       const ps = info.ps;
-      const sig = [n.type, n.name, n.lat, n.lng, ps ? ps.free + '/' + ps.total : '', warn, sel].join('|');
+      const sig = [n.type, n.name, n.lat, n.lng, ps ? ps.free + '/' + ps.total : '', warn, sel, n.status || ''].join('|');
       const cur = markers.get(n.id);
       if (cur && cur.sig === sig) continue;
       const icon = iconFor(n, ps, warn, sel);
@@ -265,6 +353,7 @@ const MapView = (() => {
         if (!pts) continue;
         const to = Store.get(c.to), from = Store.get(c.from);
         if (!layers[to.type] && !layers[from.type]) continue;
+        if (layers.planned === false && (c.status === 'planned' || to.status === 'planned' || from.status === 'planned')) continue;
         const st = cableStyle(c, linkMode, ponColors);
         if (!st) continue;
         seenC.add(c.id);
@@ -285,8 +374,25 @@ const MapView = (() => {
       if (!seenC.has(id)) { cableLayer.removeLayer(l.line); cableLayer.removeLayer(l.hit); lines.delete(id); }
     }
     paintLegend(linkMode);
+    paintRepairs();
     applyFocus();
     updateLabels();
+  }
+
+  /** Снадките по кабелите — малки оранжеви ромбчета (като приближите) */
+  function paintRepairs() {
+    repairLayer.clearLayers();
+    if (map.getZoom() < REPAIR_ZOOM || !Settings.get('layers').cables) return;
+    const icon = L.divIcon({ className: 'rep-mk', html: '<div></div>', iconSize: [20, 20], iconAnchor: [10, 10] });
+    for (const c of Store.cables()) {
+      for (const r of c.repairs || []) {
+        if (typeof r.lat !== 'number') continue;
+        const cid = c.id, rid = r.id;
+        const mk = L.marker([r.lat, r.lng], { icon, zIndexOffset: 50, keyboard: false, title: (REPAIR_KINDS[r.kind] || REPAIR_KINDS.other).label });
+        mk.on('click', (e) => { L.DomEvent.stopPropagation(e); if (mode) return; Optics.editRepair(cid, rid); });
+        mk.addTo(repairLayer);
+      }
+    }
   }
 
   function select(id) {
@@ -353,6 +459,41 @@ const MapView = (() => {
       const op = dim ? 0.3 : 1;
       if (d.dot.options.fillOpacity !== op) d.dot.setStyle({ fillOpacity: op, opacity: op });
     }
+    for (const b of bubbles.values()) {
+      const el = b.marker.getElement();
+      if (el) el.classList.toggle('dim', on && !b.list.some(i => focusRel.has(i.n.id)));
+    }
+  }
+
+  // ------------------------------------------------------------ кръгчета с клиенти
+  function bubbleIcon(count, warn) {
+    const size = count < 10 ? 34 : count < 50 ? 40 : count < 200 ? 48 : 56;
+    return L.divIcon({
+      className: 'cl-bubble' + (warn ? ' warn' : ''),
+      html: `<div class="clb" style="width:${size}px;height:${size}px;font-size:${count < 100 ? 14 : 13}px"><span>${count}</span></div>`,
+      iconSize: [size, size],
+      iconAnchor: [size / 2, size / 2],
+    });
+  }
+
+  /** Докоснато кръгче: приближава до клиентите; ако са на едно място — списък */
+  async function onBubble(list) {
+    const b = L.latLngBounds(list.map(i => [i.n.lat, i.n.lng]));
+    const spread = map.project(b.getNorthEast(), 21).distanceTo(map.project(b.getSouthWest(), 21));
+    const samePlace = spread < 40 || map.getZoom() >= 20;
+    if (!samePlace) {
+      map.flyToBounds(b, { padding: [70, 70], maxZoom: 20, duration: 0.55, paddingBottomRight: [70, bottomPad() + 20] });
+      return;
+    }
+    const clients = list.map(i => i.n).sort((x, y) => cmpName(x.name, y.name));
+    if (mode && mode.onMarker) {
+      const id = await chooseDialog(`${clients.length} клиента на това място`, clients.map(c => ({ label: c.name || 'Клиент', sub: (c.f || {})['Адрес'] || '', value: c.id })));
+      if (id) mode.onMarker(id);
+      return;
+    }
+    if (mode) return;
+    if (map.getZoom() < 19) map.flyTo(b.getCenter(), 19, { duration: 0.5 });
+    Panels.showClientList(`${clients.length} клиента на това място`, clients);
   }
 
   // ------------------------------------------------------------ осветяване на път
@@ -501,6 +642,7 @@ const MapView = (() => {
   }
 
   function onCableClick(id, e) {
+    if (mode && mode.onCable) { mode.onCable(id); return; }
     if (mode && mode.onMap) { mode.onMap(e.latlng); return; }
     if (mode) return;
     Panels.openCable(id);
@@ -575,63 +717,257 @@ const MapView = (() => {
     });
   }
 
+  /** Избор на обект или кабел. Връща Promise<{kind:'node'|'cable', id}|null> */
+  function pickAny(title, filter) {
+    return new Promise(resolve => {
+      const done = (v) => { exitMode(); resolve(v); };
+      const bar = h('div', null,
+        h('div', { class: 'mode-text' }, title || 'Докоснете обект или кабел'),
+        h('div', { class: 'mode-btns' }, h('button', { class: 'btn', onclick: () => done(null) }, 'Отказ')));
+      enterMode({
+        bar, crosshair: false, cancel: () => done(null),
+        onMarker: (id) => {
+          const ok = filter ? filter(Store.get(id)) : true;
+          if (ok === true) done({ kind: 'node', id });
+          else toast(typeof ok === 'string' ? ok : 'Този обект не може да бъде избран', 'error');
+        },
+        onCable: (id) => done({ kind: 'cable', id }),
+      });
+    });
+  }
+
+  /**
+   * Показва група обекти и кабели на картата (напр. засегнатите от авария).
+   * Лентата долу има текст и бутон „Назад“. Връща Promise, когато се затвори.
+   */
+  function showGroup(opts) {
+    return new Promise(resolve => {
+      const done = () => { exitMode(); hlLayer.clearLayers(); resolve(); };
+      hlLayer.clearLayers();
+      const pts = [];
+      for (const c of opts.cables || []) {
+        const p = Model.cablePoints(c);
+        if (!p) continue;
+        L.polyline(p, { color: '#FFFFFF', weight: 11, opacity: 0.9, interactive: false, renderer: hlRenderer }).addTo(hlLayer);
+        L.polyline(p, { color: opts.color || '#D50000', weight: 6, opacity: 0.9, interactive: false, renderer: hlRenderer }).addTo(hlLayer);
+        pts.push(...p);
+      }
+      for (const n of opts.nodes || []) {
+        L.circleMarker([n.lat, n.lng], { radius: 11, color: opts.color || '#D50000', weight: 3, fill: true, fillColor: opts.color || '#D50000', fillOpacity: 0.15, interactive: false, renderer: hlRenderer }).addTo(hlLayer);
+        pts.push([n.lat, n.lng]);
+      }
+      for (const n of opts.marks || []) {
+        L.circleMarker([n.lat, n.lng], { radius: 16, color: '#000', weight: 3, dashArray: '4 4', fill: false, interactive: false, renderer: hlRenderer }).addTo(hlLayer);
+        pts.push([n.lat, n.lng]);
+      }
+      const bar = h('div', null,
+        h('div', { class: 'mode-text' }, opts.title || ''),
+        h('div', { class: 'mode-btns' }, (opts.buttons || []).map(b => h('button', { class: 'btn' + (b.primary ? ' primary' : ''), html: b.html || null, onclick: () => b.onClick(done) }, b.html ? null : b.label)),
+          h('button', { class: 'btn primary', onclick: done }, opts.backLabel || 'Назад')));
+      enterMode({ bar, crosshair: false, cancel: done, onMarker: (id) => { if (opts.onNode) opts.onNode(id); } });
+      if (pts.length) map.fitBounds(L.latLngBounds(pts), { padding: [50, 50], maxZoom: 18, paddingBottomRight: [20, 150] });
+    });
+  }
+
+  /** Рамка в средата на екрана; картата се мести под нея. Връща [юг, запад, север, изток] или null */
+  function frameMode(title) {
+    return new Promise(resolve => {
+      const frame = h('div', { class: 'frame-box' });
+      document.body.appendChild(frame);
+      const done = (ok) => {
+        let bbox = null;
+        if (ok) {
+          const r = frame.getBoundingClientRect(), m = map.getContainer().getBoundingClientRect();
+          const a = map.containerPointToLatLng([r.left - m.left, r.bottom - m.top]);
+          const b = map.containerPointToLatLng([r.right - m.left, r.top - m.top]);
+          bbox = [a.lat, a.lng, b.lat, b.lng];
+        }
+        frame.remove();
+        exitMode();
+        resolve(bbox);
+      };
+      const info = h('div', { class: 'hint' });
+      const paint = () => {
+        const r = frame.getBoundingClientRect(), m = map.getContainer().getBoundingClientRect();
+        const a = map.containerPointToLatLng([r.left - m.left, r.bottom - m.top]);
+        const b = map.containerPointToLatLng([r.right - m.left, r.top - m.top]);
+        const est = OfflineMap.estimate([a.lat, a.lng, b.lat, b.lng]);
+        const w = map.distance([a.lat, a.lng], [a.lat, b.lng]) / 1000, hh = map.distance([a.lat, a.lng], [b.lat, a.lng]) / 1000;
+        info.textContent = `${fmtNum(w, 1)} × ${fmtNum(hh, 1)} км · около ${est.mb} MB`;
+      };
+      map.on('moveend', paint);
+      const bar = h('div', null,
+        h('div', { class: 'mode-text' }, title || 'Наместете картата в рамката'), info,
+        h('div', { class: 'mode-btns' },
+          h('button', { class: 'btn', onclick: () => { map.off('moveend', paint); done(false); } }, 'Отказ'),
+          h('button', { class: 'btn primary', html: ICONS.check + ' Готово', onclick: () => { map.off('moveend', paint); done(true); } })));
+      enterMode({ bar, crosshair: false, cancel: () => { map.off('moveend', paint); done(false); } });
+      setTimeout(paint, 50);
+    });
+  }
+
   /** Чертане на трасе на кабел. Връща Promise<[[lat,lng],...]|null> */
+  /**
+   * Чертане на трасето на кабела.
+   * Докосване на картата — нова точка след избраната (оранжевата). Точките се влачат.
+   * Малките кръгчета между точките — влачите ги, за да вмъкнете точка там.
+   * Точките прилепват към стълбове/шахти и към трасетата на другите кабели.
+   */
   function routeMode(cable) {
     return new Promise(resolve => {
       const from = Store.get(cable.from), to = Store.get(cable.to);
       if (!from || !to) { resolve(null); return; }
       let pts = (cable.path || []).map(p => [p[0], p[1]]);
+      let sel = pts.length - 1;           // избраната точка (-1 = началото)
+      const history = [];
       const info = h('div', { class: 'mode-sub' });
-      const draw = () => {
-        tempLayer.clearLayers();
-        const all = [[from.lat, from.lng], ...pts, [to.lat, to.lng]];
-        L.polyline(all, { color: '#FF1744', weight: 5, opacity: 0.9, dashArray: '8 6', interactive: false, renderer: hlRenderer }).addTo(tempLayer);
-        pts.forEach(p => L.circleMarker(p, { radius: 6, color: '#FF1744', fillColor: '#fff', fillOpacity: 1, weight: 3, interactive: false, renderer: hlRenderer }).addTo(tempLayer));
-        let d = 0;
-        for (let i = 1; i < all.length; i++) d += distance(all[i - 1][0], all[i - 1][1], all[i][0], all[i][1]);
-        info.textContent = `${pts.length} точки · дължина ${fmtLen(d)}`;
-      };
-      const done = (v) => { exitMode(); resolve(v); };
-      const snap = (ll) => {
-        // прилепване към стълб/шахта наблизо
+      const delBtn = h('button', { class: 'btn', html: ICONS.del, title: 'Махни избраната точка', onclick: () => removeSel() });
+      const pushHist = () => { history.push({ pts: pts.map(p => p.slice()), sel }); if (history.length > 100) history.shift(); };
+
+      // точки от другите кабели и обектите без връзка (стълбове, шахти…) за прилепване
+      const snapNodes = Store.nodes().filter(n => !Model.isNet(n));
+      // без дроповете до клиенти; към точките на трасетата (не към краищата — там са кутиите)
+      const others = Store.cables().filter(c => c.id !== cable.id && !isDrop(c));
+      const otherLines = others.map(c => Model.cablePoints(c)).filter(Boolean);
+      const otherVerts = [];
+      others.forEach(c => (c.path || []).forEach(q => otherVerts.push(q)));
+      const SNAP_PX = 22;
+      function snap(ll) {
         const p0 = map.latLngToContainerPoint(ll);
-        let best = null, bd = 28;
-        for (const n of Store.nodes()) {
-          if (Model.isNet(n)) continue;
-          const p = map.latLngToContainerPoint([n.lat, n.lng]);
-          const d = p.distanceTo(p0);
-          if (d < bd) { bd = d; best = n; }
+        let best = null, bd = SNAP_PX + 6;
+        for (const n of snapNodes) {
+          const d = map.latLngToContainerPoint([n.lat, n.lng]).distanceTo(p0);
+          if (d < bd) { bd = d; best = [n.lat, n.lng]; }
         }
-        return best ? [best.lat, best.lng] : [ll.lat, ll.lng];
-      };
+        if (best) return { ll: best, how: 'node' };
+        bd = SNAP_PX;
+        for (const q of otherVerts) {
+          const d = map.latLngToContainerPoint(q).distanceTo(p0);
+          if (d < bd) { bd = d; best = [q[0], q[1]]; }
+        }
+        if (best) return { ll: best, how: 'vertex' };
+        bd = SNAP_PX * 0.7;
+        for (const line of otherLines) {
+          for (let i = 1; i < line.length; i++) {
+            const a = map.latLngToContainerPoint(line[i - 1]), b = map.latLngToContainerPoint(line[i]);
+            const pr = L.LineUtil.closestPointOnSegment(p0, a, b);
+            const d = pr.distanceTo(p0);
+            if (d < bd) { bd = d; const x = map.containerPointToLatLng(pr); best = [x.lat, x.lng]; }
+          }
+        }
+        if (best) return { ll: best, how: 'line' };
+        return { ll: [ll.lat, ll.lng], how: '' };
+      }
+
+      const all = () => [[from.lat, from.lng], ...pts, [to.lat, to.lng]];
+      let line = null, casing = null;
+      const handles = [];
+      function vertexIcon(i) {
+        const s = i === sel;
+        return L.divIcon({ className: 'rt-v' + (s ? ' sel' : ''), html: '<div></div>', iconSize: [26, 26], iconAnchor: [13, 13] });
+      }
+      const midIcon = L.divIcon({ className: 'rt-mid', html: '<div>+</div>', iconSize: [22, 22], iconAnchor: [11, 11] });
+
+      function length() {
+        const a = all();
+        let d = 0;
+        for (let i = 1; i < a.length; i++) d += distance(a[i - 1][0], a[i - 1][1], a[i][0], a[i][1]);
+        return d;
+      }
+      function paintInfo(extra) {
+        info.textContent = `${pts.length} ${pts.length === 1 ? 'точка' : 'точки'} · ${fmtLen(length())}` + (extra ? ' · ' + extra : '');
+        delBtn.disabled = sel < 0 || !pts.length;
+      }
+      function redrawLine() {
+        const a = all();
+        casing.setLatLngs(a);
+        line.setLatLngs(a);
+        paintInfo();
+      }
+      function draw() {
+        tempLayer.clearLayers();
+        handles.length = 0;
+        casing = L.polyline(all(), { color: '#FFFFFF', weight: 9, opacity: 0.85, interactive: false, renderer: hlRenderer }).addTo(tempLayer);
+        line = L.polyline(all(), { color: '#FF1744', weight: 5, opacity: 0.95, interactive: false, renderer: hlRenderer }).addTo(tempLayer);
+        // междинни: влачене или докосване вмъква точка
+        const a = all();
+        for (let i = 1; i < a.length; i++) {
+          const m = L.latLng((a[i - 1][0] + a[i][0]) / 2, (a[i - 1][1] + a[i][1]) / 2);
+          const pa = map.latLngToContainerPoint(a[i - 1]), pb = map.latLngToContainerPoint(a[i]);
+          if (pa.distanceTo(pb) < 56) continue; // твърде близо — само пречи
+          const mk = L.marker(m, { icon: midIcon, draggable: true, zIndexOffset: 9000, keyboard: false }).addTo(tempLayer);
+          const idx = i - 1; // нова точка на място idx в pts
+          let started = false;
+          mk.on('dragstart', () => { pushHist(); started = true; pts.splice(idx, 0, [m.lat, m.lng]); sel = idx; });
+          mk.on('drag', (e) => { const ll = e.target.getLatLng(); pts[idx] = [ll.lat, ll.lng]; redrawLine(); });
+          mk.on('dragend', (e) => { const s = snap(e.target.getLatLng()); pts[idx] = s.ll; draw(); if (s.how) paintInfo(snapText(s.how)); });
+          mk.on('click', (e) => { L.DomEvent.stopPropagation(e); if (started) return; pushHist(); pts.splice(idx, 0, [m.lat, m.lng]); sel = idx; draw(); });
+        }
+        // точките
+        pts.forEach((p, i) => {
+          const mk = L.marker(p, { icon: vertexIcon(i), draggable: true, zIndexOffset: 10000, keyboard: false }).addTo(tempLayer);
+          mk.on('dragstart', () => { pushHist(); sel = i; });
+          mk.on('drag', (e) => { const ll = e.target.getLatLng(); pts[i] = [ll.lat, ll.lng]; redrawLine(); });
+          mk.on('dragend', (e) => { const s = snap(e.target.getLatLng()); pts[i] = s.ll; draw(); if (s.how) paintInfo(snapText(s.how)); });
+          mk.on('click', (e) => { L.DomEvent.stopPropagation(e); sel = i; draw(); });
+          handles.push(mk);
+        });
+        // началото и краят — докосване избира „след началото“
+        L.circleMarker([from.lat, from.lng], { radius: 9, color: '#FF1744', weight: 3, fillColor: sel === -1 ? '#FF9100' : '#fff', fillOpacity: 1, renderer: hlRenderer, interactive: false }).addTo(tempLayer);
+        L.circleMarker([to.lat, to.lng], { radius: 9, color: '#FF1744', weight: 3, fillColor: '#fff', fillOpacity: 1, renderer: hlRenderer, interactive: false }).addTo(tempLayer);
+        paintInfo();
+      }
+      function snapText(how) {
+        return how === 'node' ? 'прилепна към обект' : how === 'vertex' ? 'прилепна към друг кабел' : 'прилепна към трасе';
+      }
+      function addPoint(ll) {
+        pushHist();
+        const s = snap(ll);
+        pts.splice(sel + 1, 0, s.ll);
+        sel = sel + 1;
+        draw();
+        if (s.how) paintInfo(snapText(s.how));
+      }
+      function removeSel() {
+        if (sel < 0 || !pts.length) return;
+        pushHist();
+        pts.splice(sel, 1);
+        sel = Math.min(sel, pts.length - 1);
+        if (sel < 0 && pts.length) sel = 0;
+        draw();
+      }
+      const done = (v) => { map.off('zoomend', draw); exitMode(); resolve(v); };
       const bar = h('div', null,
-        h('div', { class: 'mode-text' }, 'Докосвайте картата по пътя на кабела'),
+        h('div', { class: 'mode-text' }, 'Докосвайте по пътя на кабела. Точките се влачат, „+“ вмъква точка.'),
         info,
         h('div', { class: 'mode-btns' },
           h('button', { class: 'btn', onclick: () => done(null) }, 'Отказ'),
-          h('button', { class: 'btn', html: ICONS.undo, title: 'Назад', onclick: () => { pts.pop(); draw(); } }),
-          h('button', { class: 'btn', onclick: () => { pts = []; draw(); } }, 'Изчисти'),
+          h('button', { class: 'btn', html: ICONS.undo, title: 'Назад', onclick: () => { const st = history.pop(); if (st) { pts = st.pts; sel = st.sel; draw(); } } }),
+          delBtn,
+          h('button', { class: 'btn', title: 'Нова точка след началото', onclick: () => { sel = -1; draw(); toast('Следващата точка ще е веднага след началото'); } }, '⇤'),
           h('button', { class: 'btn primary', html: ICONS.check + ' Готово', onclick: () => done(pts) })
         ));
       enterMode({
         bar, crosshair: false, cancel: () => done(null),
-        onMap: (ll) => { pts.push(snap(ll)); draw(); },
+        onMap: (ll) => addPoint(ll),
         onMarker: (id) => {
           const n = Store.get(id);
           if (!n || n.id === from.id || n.id === to.id) return;
-          pts.push([n.lat, n.lng]);
+          pushHist();
+          pts.splice(sel + 1, 0, [n.lat, n.lng]);
+          sel = sel + 1;
           draw();
         },
       });
+      map.on('zoomend', draw);
+      map.fitBounds(L.latLngBounds(all()), { padding: [60, 60], maxZoom: 19 });
       draw();
-      const all = [[from.lat, from.lng], ...pts, [to.lat, to.lng]];
-      map.fitBounds(L.latLngBounds(all), { padding: [60, 60], maxZoom: 19 });
     });
   }
 
   return {
     init, render, setTiles, setOverlays, select, highlight, highlightCables, clearHighlight,
-    flyTo, showNode, ensureVisible, fitAll, center, goToArea, bounds, locate, placeMode, pickMode, routeMode,
+    flyTo, showNode, ensureVisible, fitAll, center, goToArea, bounds, locate, placeMode, pickMode, pickAny, showGroup, frameMode, routeMode,
     me: () => me,
     inMode: () => !!mode,
     map: () => map,

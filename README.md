@@ -1,8 +1,12 @@
 # PON Карта
 
-Приложение за телефона, в което си описваме оптичната мрежа: OLT, муфи, кутии, сплитери, кабели и клиенти, всичко върху карта.
+[English below](#english)
 
-Докоснеш кутия и виждаш кой клиент на кой порт е и колко са свободни. Докоснеш клиент и виждаш откъде взима, през коя муфа, до кой PON порт на OLT. Работи и без интернет, а ако сте няколко души, данните се събират в общ Google Drive.
+Приложение за Android (и за браузър), в което си описваме оптичната мрежа: OLT, муфи, кутии, сплитери, кабели и клиенти, всичко върху карта.
+
+Отваряш кутия и виждаш кой клиент на кой изход е и колко места има. Отваряш клиент и виждаш откъде взима, през коя муфа минава и до кой PON порт стига. Работи и без интернет. Ако сте няколко души, данните се събират на едно място и всеки вижда промените на другите.
+
+Направено е за малък доставчик, който иска да знае къде му е мрежата, без да плаща за скъпа програма. Безплатно е, с лиценз MIT.
 
 | Карта | Кутия | Път до OLT | По PON порт |
 |---|---|---|---|
@@ -12,69 +16,127 @@
 |---|---|---|---|
 | ![](docs/06-dobavi.jpg) | ![](docs/07-forma.jpg) | ![](docs/08-spravki.jpg) | ![](docs/09-sloeve.jpg) |
 
-## Какво има в папката
-
-- `app/` е самото приложение. Картата и екраните са в `app/src/main/assets/www/`.
-- `app/ponkarta.keystore` е ключът, с който се подписва приложението. Не го трийте.
-- `google-apps-script/Code.gs` е скриптът за общите данни в Google Drive.
-- `.github/workflows/main.yml` казва на GitHub да сглобява приложението само.
-- `docs/` са снимките отгоре.
-
-## Как се сглобява
-
-Качвате файловете в GitHub и GitHub прави APK файла сам, за 5 до 8 минути. Следите го в раздел Actions. Когато светне зелено, файлът е в Releases вдясно на страницата.
-
-**Ново качване (обновяване):** разархивирайте новия архив, влезте в папката `pon-karta`, маркирайте всичко и го пуснете в GitHub през „Add file“, после „Upload files“. Файловете със същото име се заменят. Натиснете „Commit changes“. Папката `.github` може и да не се качи. Не е проблем, защото вече я имате.
-
-Новата версия се слага върху старата и нищо не се губи.
-
-## Инсталиране на телефона
-
-Свалете APK файла от Releases и го отворете. Ако телефонът попита, разрешете инсталиране от този източник. При първото пускане разрешете местоположението, за да работи GPS.
-
-## Нова версия, без да се сваля на ръка
-
-След като веднъж сте инсталирали версия с обновяване, приложението само проверява в GitHub. Когато има нова версия, пита „Да я сваля и инсталирам?“. Натискате „Обнови“, после „Инсталиране“. Данните остават. Ръчно: Меню, „Провери за нова версия“.
-
-Ако хранилището в GitHub е частно, приложението има нужда от ключ за достъп. В GitHub: снимката горе вдясно, Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token. Изберете само хранилището `pon-karta` и право „Contents: Read-only“. Ключа го поставяте в приложението, в Настройки, Обновяване.
-
-## Общи данни за екипа (Google Drive)
-
-Прави се веднъж, от един човек.
-
-1. Влезте в Google акаунта, в който ще стоят данните. Най-добре обикновен @gmail.com. Фирмените акаунти често не позволяват „Anyone“.
-2. Отворете https://script.google.com и натиснете „New project“.
-3. Изтрийте каквото има и поставете целия файл `google-apps-script/Code.gs`.
-4. Намерете реда `const PASSWORD = 'СМЕНИ-МЕ';` и сложете ваша парола. Запазете с Ctrl+S.
-5. Deploy, New deployment, вид „Web app“. Execute as: **Me**. Who has access: **Anyone** (не „Anyone with Google account“). Натиснете Deploy и разрешете достъпа. Ако Google каже, че приложението не е проверено: Advanced, Go to … (unsafe), Allow. Това е вашият скрипт.
-6. Копирайте Web app URL, който завършва на `/exec`.
-
-На всеки телефон: Меню, Настройки, Синхронизация. Поставяте адреса и паролата и натискате „Провери връзката“.
-
-Данните са в папка „PON Карта“ в Drive, снимките в „PON Карта/Снимки“. Ако двама пипнат едно и също, остава по-новото.
-
-**Ако се смени `Code.gs`** (нова версия от мен): поставете новия текст, но си върнете паролата на реда `PASSWORD`. После Deploy, Manage deployments, моливчето, Version: **New version**, Deploy. Адресът остава същият.
-
 ## Какво може
 
-- **Обекти:** OLT, ODF, шкаф, муфа, кутия, клиент, стълб, шахта, резерв кабел и друго. Тези, които не ползвате, се скриват от Настройки.
-- **Откъде взима:** колкото знаете. Може само „от кутия К-15“, може и сплитер, изход, кабел, номер и цвят на влакното, заварки в муфата.
-- **Сплитери:** от 1:2 до 1:64, неравни (5/95 до 40/60) и сплитер след сплитер.
-- **Линиите не се бъркат:** по подразбиране кабелите са бледи, а дроповете до клиентите не се виждат. Докоснеш ли обект, се осветява само неговото: червено до OLT, синьо надолу, зелено до клиентите. Може и цветове по PON порт.
-- **Райони:** горе има бутони, например „гр. Средец“. Едно докосване и сте там. Добавят се с търсене по име.
-- **Справки:** клиенти по улица, по кутия или по PON порт, за район или за това, което се вижда. Вадят се в Excel или се печатат, включително като PDF.
-- **Печат:** на справка, на кутия (с портовете и клиентите) или на картата.
-- **Карта:** OpenStreetMap. Сградите и имотите от кадастъра се включват отгоре, безплатно. В тази услуга на кадастъра обаче още няма данни за някои места, например за Средец.
-- **Още:** снимки, трасета на кабелите, кои клиенти падат при скъсан кабел, очаквано затихване, търсене, статистика, кой какво е променил, навигация с Google Maps, експорт за Google Earth, архив.
+- **Обекти:** OLT, ODF, шкаф, муфа, кутия, клиент, стълб, шахта, резерв кабел. Ненужните се скриват от настройките.
+- **Откъде взима:** колкото знаете. Може само „от кутия К-15“, може и изход на сплитер, кабел, номер и цвят на влакното, заварки в муфата.
+- **Сплитери** от 1:2 до 1:64, неравни (5/95 до 40/60), сплитер след сплитер.
+- **Затихване:** смята очакваното ниво при всеки клиент и го сравнява с измереното. Червено, ако е много по-слабо. Снадки и ремонти по кабела влизат в сметката.
+- **Авария:** посочвате скъсания кабел и веднага виждате кои клиенти са без интернет, с телефоните им. Пращате списъка по Viber. Ако не знаете къде е проблемът, отбелязвате кои клиенти звънят и приложението намира общото място по пътя им.
+- **Проверка на мрежата:** какво липсва или не се връзва (клиент без изход, изход вързан два пъти, кабел без край и т.н.).
+- **Схема на муфа или кутия** с цветовете на влакната, за печат.
+- **Свободни изходи** по райони и най-близките до вас.
+- **Планирано и неактивно:** планираното се рисува с пунктир.
+- **Excel:** истински .xlsx с листове (кутии, клиенти, муфи, кутии с клиентите им), избирате колоните. Внос на клиенти от стара таблица.
+- **Карта без интернет:** теглите районите си веднъж и после картата се вижда и без покритие.
+- **QR етикети** за кутиите и сканиране на баркода на ONT.
+- **Още:** снимки с GPS, трасета на кабелите, райони, търсене, справки, печат и PDF, кошче за изтритото (30 дни), архив, Google Earth, кадастър от АГКК.
+- **Езици:** български и английски.
 
-## Важно
+## Къде стоят данните
 
-- Дръжте хранилището в GitHub **частно** (Private), защото в него е ключът за подписване.
-- Не сменяйте и не трийте `app/ponkarta.keystore`. Иначе новата версия няма да се сложи върху старата.
+Всичко е в телефона и работи без интернет. За работа в екип избирате едно от четирите, при първото пускане или по-късно от Настройки:
 
-## За програмиста
+| | Какво е | Подходящо за |
+|---|---|---|
+| **Само в телефона** | Нищо не се настройва. | Ако работите сам. Правете архив от време на време. |
+| **Google Drive** | Скрипт в Google, данните са в папка във вашия Drive. | Повечето малки фирми. Безплатно. |
+| **Собствен сървър** | Програма на ваш компютър или нает сървър (Node.js или Docker). | Ако искате данните да са само при вас. |
+| **Supabase** | Безплатна база в интернет. | Ако не искате Google. Заспива след седмица без работа. |
 
-- Android 7 и нагоре, Java, без външни Android библиотеки. Интерфейсът е уеб страница в WebView, картата е Leaflet 1.9.4 с OpenStreetMap.
-- Данните в телефона са в IndexedDB. Синхронизацията е през Google Apps Script, а в Drive се пазят като JSON файлове.
-- Кадастърът е от публичната INSPIRE услуга на АГКК (`inspire.cadastre.bg`). Търсенето на места е през Nominatim на OpenStreetMap.
-- Сглобява се с Gradle 8.10.2, Android Gradle Plugin 8.7.3 и JDK 17. Номерът на версията идва от номера на сглобяването в GitHub.
+Подробните стъпки за всяко са в приложението: Помощ, или бутонът „Как се настройва?“ до избора.
+
+Ако смените мястото, нищо не се губи: при първата синхронизация всичко от телефона се качва на новото място.
+
+## Инсталиране
+
+**Телефон или таблет с Android 7 или по-нов:** свалете APK файла от [Releases](../../releases) и го отворете. Ако телефонът попита, разрешете инсталиране от този източник. След това приложението само проверява за нови версии и пита дали да ги сложи.
+
+**Компютър (Linux, Windows, Mac):** уеб версията се отваря в браузъра (Chrome, Edge, Firefox). Ако е включена GitHub Pages страницата на хранилището, адресът е `https://<потребител>.github.io/pon-karta/`. В Chrome от менюто може да я инсталирате като отделна програма с икона. Собственият сървър също я показва на своя адрес.
+
+## Ако сглобявате сами
+
+Хранилището се сглобява от GitHub Actions. Всяко качване в `main` прави нов APK в Releases.
+
+1. **Ключ за подписване.** Приложението трябва винаги да е подписано с един и същ ключ, иначе новата версия не се слага върху старата. Ключът не стои в хранилището. Направете си го веднъж:
+   ```bash
+   keytool -genkeypair -v -keystore ponkarta.keystore -alias ponkarta -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   После в GitHub: Settings, Secrets and variables, Actions, New repository secret:
+   - `PONKARTA_KEYSTORE_BASE64` е файлът, обърнат в текст (`base64 -w0 ponkarta.keystore`);
+   - `PONKARTA_KEYSTORE_PASSWORD` е паролата.
+
+   Пазете ключа и паролата и на друго място. Без Secrets сглобяването пак минава, но с временен ключ, само за проба.
+2. **Уеб версия (по желание):** Settings, Pages, Source: GitHub Actions. Публикува се сама при промяна в `app/src/main/assets/www`.
+
+На ваш компютър се сглобява с JDK 17 и Android SDK: `./gradlew assembleRelease`.
+
+## Папките
+
+- `app/` е Android приложението. Екраните и картата са уеб страница в `app/src/main/assets/www/`.
+- `google-apps-script/Code.gs` е скриптът за Google Drive.
+- `server/` е собственият сървър (Node.js, без допълнителни пакети, има и Docker).
+- `supabase/pon-karta.sql` е базата за Supabase.
+- `.github/workflows/` сглобява APK файла и публикува уеб версията.
+
+## Технически
+
+- Android 7+, Java, без външни библиотеки. Интерфейсът е в WebView. Картата е Leaflet 1.9.4 с OpenStreetMap, векторната е MapLibre GL 5 с OpenFreeMap.
+- Данните в телефона са в IndexedDB. Синхронизацията праща само промените. При конфликт печели по-новата промяна.
+- Кадастърът е от публичната INSPIRE услуга на АГКК. Търсенето на места е през Nominatim.
+- Чужди библиотеки в проекта: Leaflet (BSD-2), MapLibre GL JS (BSD-3), maplibre-gl-leaflet (ISC), qrcode-generator (MIT). Лицензите им са до файловете в `lib/`.
+
+## Лиценз
+
+MIT, вижте [LICENSE](LICENSE). Може да го ползвате, променяте и споделяте свободно.
+
+---
+
+<a id="english"></a>
+
+# PON Map (English)
+
+PON Map (in Bulgarian PON Карта) is an Android app (and a web version) for documenting a fiber PON / FTTH network on a map: OLTs, splice closures, distribution boxes, splitters, cables and customers.
+
+Open a box and you see which customer is on which splitter output and how many are free. Open a customer and you see where the signal comes from, which closure it passes through and which OLT PON port it ends at. It works offline. If there are several of you, the data is kept in one place and everyone sees the others' changes.
+
+It was made for a small ISP that wants to know where its network is without paying for expensive software. Free, MIT licensed. The interface is in Bulgarian and English (Settings, Language).
+
+## What it does
+
+- **Objects:** OLT, ODF, cabinet, closure, box, customer, pole, manhole, cable slack. Types you do not use can be hidden.
+- **Fed from:** as much as you know. Just "from box B-15", or down to the splitter output, cable, fiber number and colour and the splices in the closure.
+- **Splitters** from 1:2 to 1:64, unbalanced (5/95 to 40/60), cascaded splitters.
+- **Optical budget:** the expected level at every customer, compared with the measured one. Splices and repairs on a cable are included.
+- **Outages:** tap the broken cable and see which customers are down, with their phone numbers, ready to share. If you do not know where the fault is, mark the customers who are calling and the app finds the last common point on their paths.
+- **Network check**, **closure / box diagrams** with fiber colours, **free outputs** per area, **planned and inactive** objects (planned ones are dashed).
+- **Excel:** real .xlsx export with sheets and a column chooser, and customer import from an old spreadsheet.
+- **Offline map:** download your areas once and the map works without coverage.
+- **QR labels** for boxes and ONT barcode scanning, photos with GPS, cable routes, reports, printing and PDF, a 30-day trash, backups, Google Earth export.
+
+## Where the data is kept
+
+Everything is on the phone and works offline. For a team, choose one of four options (on first start or later in Settings):
+
+- **Only on this phone** – nothing to set up.
+- **Google Drive** – a Google Apps Script, the data sits in a folder in your Drive. Free.
+- **Own server** – a small Node.js program (or Docker) on your own computer or server.
+- **Supabase** – a free online database, no Google needed.
+
+Step-by-step instructions for each are in the app under Help. Switching later loses nothing: the next sync uploads everything from the phone to the new place.
+
+## Install
+
+**Android 7 or newer:** download the APK from [Releases](../../releases) and open it. After that the app checks for new versions by itself.
+
+**Computer:** the web version runs in a browser. If GitHub Pages is enabled for the repository it is at `https://<user>.github.io/pon-karta/`, and Chrome can install it as an app. The own server also serves it.
+
+## Building it yourself
+
+GitHub Actions builds the APK on every push to `main` and publishes it in Releases. Create a signing key once (`keytool -genkeypair -keystore ponkarta.keystore -alias ponkarta -keyalg RSA -keysize 2048 -validity 10000`) and add two repository secrets: `PONKARTA_KEYSTORE_BASE64` (`base64 -w0 ponkarta.keystore`) and `PONKARTA_KEYSTORE_PASSWORD`. Without them the build still works, with a temporary key. For the web version set Settings, Pages, Source to GitHub Actions.
+
+Locally: JDK 17 and the Android SDK, then `./gradlew assembleRelease`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

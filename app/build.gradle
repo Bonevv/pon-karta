@@ -18,25 +18,30 @@ android {
         versionName "1.0.${buildNumber}"
     }
 
-    // Постоянен ключ за подписване. НЕ го губете и НЕ го сменяйте —
-    // иначе новите версии няма да се инсталират върху старите.
+    // Ключът за подписване НЕ е в кода. GitHub го подава при сглобяване от
+    // Settings → Secrets → Actions (PONKARTA_KEYSTORE_BASE64 и PONKARTA_KEYSTORE_PASSWORD).
+    // Без тях приложението се подписва с временен ключ (за проба) и новите версии
+    // няма да се слагат върху старите.
+    def ksPath = System.getenv('PONKARTA_KEYSTORE_FILE')
+    def ksPass = System.getenv('PONKARTA_KEYSTORE_PASSWORD')
+    def hasKey = ksPath && ksPass && file(ksPath).exists()
+
     signingConfigs {
         ponkarta {
-            storeFile file('ponkarta.keystore')
-            storePassword 'bUQJ4hc6CymSFloy199R'
-            keyAlias 'ponkarta'
-            keyPassword 'bUQJ4hc6CymSFloy199R'
-            storeType 'pkcs12'
+            if (hasKey) {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias(System.getenv('PONKARTA_KEY_ALIAS') ?: 'ponkarta')
+                keyPassword ksPass
+                storeType 'pkcs12'
+            }
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.ponkarta
-        }
-        debug {
-            signingConfig signingConfigs.ponkarta
+            signingConfig hasKey ? signingConfigs.ponkarta : signingConfigs.debug
         }
     }
 
@@ -54,4 +59,9 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // скенер за QR кодове и баркодове (Google Play услуги; тегли се при първо ползване)
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
 }

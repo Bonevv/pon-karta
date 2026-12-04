@@ -87,5 +87,5 @@ const Updater = (() => {
     setTimeout(() => check(false), 4000);
   }
 
-  return { check, auto, latest, current, cmp, repo };
+  return { check, auto, latest, current, cmp, repo, canUpdate };
 })();
