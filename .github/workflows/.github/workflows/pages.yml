@@ -1,0 +1,48 @@
+# Уеб версията на GitHub Pages: https://<потребител>.github.io/pon-karta/
+# Включва се веднъж: Settings → Pages → Source: GitHub Actions.
+name: Уеб версия
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'app/src/main/assets/www/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Изтегляне на кода
+        uses: actions/checkout@v4
+
+      - name: Подготовка
+        run: |
+          mkdir -p _site
+          cp -r app/src/main/assets/www/. _site/
+          # нов номер на кеша при всяко качване, за да вземат браузърите новите файлове
+          sed -i "s/ponkarta-app-v1/ponkarta-app-${GITHUB_SHA::8}/" _site/sw.js
+          touch _site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Публикуване
+        id: deployment
+        uses: actions/deploy-pages@v4
