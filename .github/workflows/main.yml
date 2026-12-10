@@ -24,6 +24,21 @@ jobs:
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ключ за подписване (от Secrets)
+        env:
+          KS_BASE64: ${{ secrets.PONKARTA_KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.PONKARTA_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_BASE64" ] && [ -n "$KS_PASSWORD" ]; then
+            echo "$KS_BASE64" | base64 -d > "$RUNNER_TEMP/ponkarta.keystore"
+            echo "PONKARTA_KEYSTORE_FILE=$RUNNER_TEMP/ponkarta.keystore" >> "$GITHUB_ENV"
+            echo "PONKARTA_KEYSTORE_PASSWORD=$KS_PASSWORD" >> "$GITHUB_ENV"
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Няма ключ в Secrets — приложението ще е с временен ключ (само за проба)."
+            echo "SIGNED=0" >> "$GITHUB_ENV"
+          fi
+
       - name: Сглобяване на приложението
         run: |
           chmod +x ./gradlew
@@ -33,6 +48,7 @@ jobs:
         run: |
           mkdir -p out
           cp app/build/outputs/apk/release/app-release.apk "out/PON-Karta-1.0.${{ github.run_number }}.apk"
+          rm -f "$RUNNER_TEMP/ponkarta.keystore"
 
       - name: Качване като артефакт
         uses: actions/upload-artifact@v4
@@ -44,7 +60,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          if [ "$SIGNED" = "1" ]; then
+            NOTES="Изтеглете APK файла отдолу и го инсталирайте. Download the APK below and install it."
+          else
+            NOTES="ПРОБНА версия с временен ключ — няма да се обновява върху други версии. TEST build with a temporary key."
+          fi
           gh release create "v1.0.${{ github.run_number }}" out/*.apk \
             --title "PON Карта 1.0.${{ github.run_number }}" \
-            --notes "Автоматично сглобена версия. Изтеглете APK файла отдолу и го инсталирайте на телефона." \
+            --notes "$NOTES" \
             --latest
