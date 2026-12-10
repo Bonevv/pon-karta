@@ -18,7 +18,8 @@ const Trash = (() => {
       const main = items.find(o => o.kind === 'node') || items.find(o => o.kind === 'area') || items[0];
       const at = Math.max(...items.map(o => o.deletedAt || o.updatedAt || 0));
       // ако нещо от групата вече е върнато/създадено наново — показваме само останалото
-      list.push({ batch, items, main, at, by: main.deletedBy || main.updatedBy || '' });
+      const named = items.find(o => o.batchLabel);
+      list.push({ batch, items, main, at, by: main.deletedBy || main.updatedBy || '', label: named ? named.batchLabel : '' });
     });
     return list.sort((a, b) => b.at - a.at);
   }
@@ -38,7 +39,10 @@ const Trash = (() => {
   function describe(g) {
     const cables = g.items.filter(o => o.kind === 'cable' && o !== g.main).length;
     const parts = [];
-    if (cables) parts.push(cables === 1 ? '+ 1 кабел' : `+ ${cables} кабела`);
+    if (g.label) {
+      const nodes = g.items.filter(o => o.kind === 'node').length;
+      parts.push(`${nodes} обекта`, `${g.items.length - nodes} кабела`);
+    } else if (cables) parts.push(cables === 1 ? '+ 1 кабел' : `+ ${cables} кабела`);
     parts.push(fmtDate(g.at));
     if (g.by) parts.push(g.by);
     return parts.join(' · ');
@@ -74,7 +78,7 @@ const Trash = (() => {
         const g = groups().find(x => x.batch === batch);
         if (!g) return;
         const r = restoreGroup(g);
-        if (r.focus) { MapView.showNode(r.focus.id); Panels.openNode(r.focus.id); }
+        if (r.focus && !g.label) { MapView.showNode(r.focus.id); Panels.openNode(r.focus.id); }
       }
     });
   }
@@ -97,14 +101,15 @@ const Trash = (() => {
         list.slice(0, 300).forEach(g => {
           const t = g.main.trash || g.main;
           ul.appendChild(h('li', { class: 'li trash-item' },
-            g.main.kind === 'node' ? h('span', { html: markerSvg(t.type) }) : h('span', { html: g.main.kind === 'area' ? ICONS.area : ICONS.route, style: { color: '#607D8B' } }),
+            g.label ? h('span', { html: ICONS.area, style: { color: '#D32F2F' } })
+              : g.main.kind === 'node' ? h('span', { html: markerSvg(t.type) }) : h('span', { html: g.main.kind === 'area' ? ICONS.area : ICONS.route, style: { color: '#607D8B' } }),
             h('div', { class: 'grow' },
-              h('div', { class: 't1' }, title(g.main)),
+              h('div', { class: 't1' }, g.label || title(g.main)),
               h('div', { class: 't2' }, describe(g))),
             h('button', {
               class: 'btn small', onclick: () => {
                 const r = restoreGroup(g);
-                if (r.focus) { page.close(true); UI.closeAllPages(); MapView.showNode(r.focus.id); Panels.openNode(r.focus.id); }
+                if (r.focus && !g.label) { page.close(true); UI.closeAllPages(); MapView.showNode(r.focus.id); Panels.openNode(r.focus.id); }
               }
             }, 'Върни')));
         });

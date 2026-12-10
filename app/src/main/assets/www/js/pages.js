@@ -402,7 +402,9 @@ const Pages = (() => {
             Store.allRaw().some(o => String(o.id).startsWith('demo-') && !o.deleted)
               ? h('button', { class: 'btn danger', onclick: deleteDemo }, 'Изтрий примерните данни (демо)') : null,
             h('button', { class: 'btn', html: ICONS.download + ' Excel (.xlsx)', onclick: () => Excel.exportPage() }),
-            h('button', { class: 'btn', html: ICONS.upload + ' Внос на клиенти', onclick: () => Excel.importPage() }))));
+            h('button', { class: 'btn', html: ICONS.upload + ' Внос на клиенти', onclick: () => Excel.importPage() })),
+          Store.nodes().length ? h('div', { class: 'btns', style: { marginTop: '10px' } },
+            h('button', { class: 'btn danger', html: ICONS.del + ' Изтрий всички обекти', onclick: () => Areas.purge(null) })) : null));
 
         wrap.appendChild(h('div', { class: 'card' },
           h('div', { class: 'btns' },

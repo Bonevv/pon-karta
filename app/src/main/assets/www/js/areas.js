@@ -177,7 +177,13 @@ const Areas = (() => {
               if (name) Store.save(Object.assign({}, a, { name }));
             } }),
             h('button', { class: 'icon-btn', title: 'Изтрий', html: ICONS.del, style: { color: '#D32F2F' }, onclick: async () => {
-              if (await confirmDialog(`Да махна ли района „${a.name}“? Обектите в него остават.`, 'Махни', true)) { const batch = uid('del'); Store.remove(a.id, { batch }); Trash.undoToast('Районът е махнат', batch); }
+              const inside = collect(a);
+              const v = await chooseDialog(`Район „${a.name}“`, [
+                { label: 'Махни само района', sub: 'Обектите в него остават', value: 'area', icon: ICONS.area },
+                { label: 'Изтрий всичко в района', sub: `${inside.nodes.length} обекта и ${inside.cables.length} кабела · отиват в Кошчето`, value: 'all', icon: ICONS.del },
+              ]);
+              if (v === 'area') { const batch = uid('del'); Store.remove(a.id, { batch }); Trash.undoToast('Районът е махнат', batch); }
+              else if (v === 'all') purge(a);
             } })));
         });
         card.appendChild(ul);
@@ -188,5 +194,61 @@ const Areas = (() => {
     });
   }
 
-  return { paintBar, add, searchPage, manage, geocode, placeLabel, placeSub, bboxOf, save, areaBox, inBox };
+  // ------------------------------------------------------------ изтриване на всичко в района
+  /** Обектите в района (без район — всички) и кабелите, които стигат до тях */
+  function collect(a) {
+    const b = a ? areaBox(a) : null;
+    const nodes = Store.nodes().filter(n => !b || inBox(n, b));
+    const ids = new Set(nodes.map(n => n.id));
+    const cables = Store.cables().filter(c => ids.has(c.from) || ids.has(c.to));
+    return { nodes, cables, clients: nodes.filter(n => n.type === 'client').length };
+  }
+
+  /** Потвърждение, при което трябва да се напише дума (името на района) */
+  function typeToConfirm(title, lines, word, okLabel) {
+    return new Promise(resolve => {
+      const norm = (s) => String(s).trim().replace(/\s+/g, ' ').toLowerCase();
+      const inp = h('input', { class: 'input', type: 'text', autocomplete: 'off', placeholder: word });
+      const okBtn = h('button', { class: 'btn danger', disabled: true, onclick: () => close(true) }, okLabel);
+      const close = (v) => { UI.popBack(back); wrap.remove(); resolve(v); };
+      const back = () => close(false);
+      inp.addEventListener('input', () => { okBtn.disabled = norm(inp.value) !== norm(word); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !okBtn.disabled) close(true); });
+      const wrap = h('div', { class: 'dialog-wrap', onclick: (e) => { if (e.target === wrap) close(false); } },
+        h('div', { class: 'dialog' },
+          h('div', { class: 'dialog-title' }, title),
+          h('div', { class: 'dialog-msg', style: { paddingTop: '4px' } }, lines.map(l => h('p', { style: { margin: '0 0 8px' } }, l))),
+          h('div', { style: { padding: '0 18px' } }, inp),
+          h('div', { class: 'dialog-btns' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Отказ'), okBtn)));
+      document.body.appendChild(wrap);
+      UI.pushBack(back);
+      setTimeout(() => inp.focus(), 60);
+    });
+  }
+
+  /** Изтрива всичко в района (a = null — всички обекти). Отива в Кошчето като едно цяло. */
+  async function purge(a) {
+    const { nodes, cables, clients } = collect(a);
+    if (!nodes.length && !cables.length) { toast(a ? 'В района няма обекти' : 'Няма обекти за изтриване'); return false; }
+    const word = a ? a.name : (I18N.isEn() ? 'DELETE' : 'ИЗТРИЙ');
+    const lines = [
+      a ? `Ще се изтрият ${nodes.length} обекта в района „${a.name}“ (от тях ${clients} клиента) и ${cables.length} кабела към тях.`
+        : `Ще се изтрият всички ${nodes.length} обекта (от тях ${clients} клиента) и ${cables.length} кабела.`,
+      'Изтриването стига и до телефоните на колегите при следващата синхронизация.',
+      'Всичко отива в Кошчето за 30 дни и може да се върне оттам с едно натискане.',
+      a ? 'Самият район остава.' : 'Районите и настройките на екипа остават.',
+      a ? 'За да потвърдите, напишете името на района:' : 'За да потвърдите, напишете ИЗТРИЙ:',
+    ];
+    if (!(await typeToConfirm(a ? 'Изтрий всичко в района' : 'Изтрий всички обекти', lines, word, 'Изтрий'))) return false;
+    const batch = uid('del');
+    const label = a ? `Всичко в района „${a.name}“` : 'Всички обекти';
+    cables.forEach(c => Store.remove(c.id, { batch, label }));
+    nodes.forEach(n => Store.remove(n.id, { batch, label }));
+    UI.closeSheet();
+    Trash.undoToast(`Изтрити ${nodes.length} обекта и ${cables.length} кабела`, batch);
+    if (Sync.configured()) Sync.syncNow(false);
+    return true;
+  }
+
+  return { paintBar, add, searchPage, manage, geocode, placeLabel, placeSub, bboxOf, save, areaBox, inBox, collect, purge };
 })();

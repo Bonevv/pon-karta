@@ -161,7 +161,7 @@ const Store = (() => {
   /**
    * Изтриване. Записът остава като „изтрит“, за да разберат и другите таблети.
    * 30 дни пази и пълните си данни (trash), за да може да се върне от Кошчето.
-   * opts.batch — общ номер за неща, изтрити заедно (обект + кабелите му)
+   * opts.batch — общ номер за неща, изтрити заедно (обект + кабелите му); opts.label — име на групата
    * opts.noTrash — без кошче (напр. примерните данни)
    */
   function remove(id, opts) {
@@ -172,9 +172,10 @@ const Store = (() => {
     if (prev.kind === 'node') { o.name = prev.name; o.type = prev.type; }
     if (!opts.noTrash) {
       const copy = Object.assign({}, prev);
-      ['rev', 'trash', 'batch', 'deletedAt', 'deletedBy'].forEach(k => delete copy[k]);
+      ['rev', 'trash', 'batch', 'batchLabel', 'deletedAt', 'deletedBy'].forEach(k => delete copy[k]);
       o.trash = copy;
       o.batch = opts.batch || uid('del');
+      if (opts.label) o.batchLabel = String(opts.label).slice(0, 80); // име на групата в Кошчето („Всичко в района …“)
       o.deletedAt = Date.now();
       o.deletedBy = Settings.get('userName') || '';
     }
