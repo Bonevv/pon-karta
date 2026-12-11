@@ -25,6 +25,7 @@ const Excel = (() => {
   const common = [
     { k: 'lat', t: 'Ширина', w: 11, v: (n) => r6(n.lat) },
     { k: 'lng', t: 'Дължина', w: 11, v: (n) => r6(n.lng) },
+    { k: 'gps', t: 'GPS координати', w: 22, v: (n) => typeof n.lat === 'number' ? fmtLatLng(n.lat, n.lng) : '' },
     { k: 'updated', t: 'Променен', w: 16, v: (n) => fmtDate(n.updatedAt) },
     { k: 'by', t: 'От', w: 12, v: (n) => n.updatedBy || '' },
   ];

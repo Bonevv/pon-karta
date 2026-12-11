@@ -102,6 +102,18 @@ function norm(s) {
 const collator = new Intl.Collator('bg', { numeric: true, sensitivity: 'base' });
 function cmpName(a, b) { return collator.compare(a || '', b || ''); }
 
+/** Координати като текст: „42.346612, 27.180791“ */
+function fmtLatLng(lat, lng) { return `${Number(lat).toFixed(6)}, ${Number(lng).toFixed(6)}`; }
+
+/** „42.346612, 27.180791“ (и „42,3466 27,1807“) → [ширина, дължина]; null, ако не става */
+function parseLatLng(s) {
+  const nums = String(s || '').match(/-?\d+(?:[.,]\d+)?/g);
+  if (!nums || nums.length !== 2) return null;
+  const lat = Number(nums[0].replace(',', '.')), lng = Number(nums[1].replace(',', '.'));
+  if (!isFinite(lat) || !isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (!lat && !lng)) return null;
+  return [lat, lng];
+}
+
 // ---------------------------------------------------------------- съобщения
 
 let toastTimer;

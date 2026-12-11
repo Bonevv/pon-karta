@@ -34,6 +34,19 @@ const Forms = (() => {
 
   function isLongField(k) { return /бележ|описан|коментар/i.test(k); }
 
+  /** Мястото на телефона сега (GPS) */
+  function phonePos() {
+    const me = MapView.me();
+    if (me && Date.now() - me.at < 30000 && me.acc < 50) return Promise.resolve(me);
+    return new Promise(resolve => {
+      if (!navigator.geolocation) { resolve(null); return; }
+      navigator.geolocation.getCurrentPosition(
+        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+        () => resolve(me || null),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 });
+    });
+  }
+
   function sourceButton(getNode, getExclude, getKey, setKey, opts) {
     const btn = h('button', { type: 'button', class: 'picker' });
     function paint() {
@@ -82,6 +95,7 @@ const Forms = (() => {
       if (node.type === 'olt') node.ports = [];
     }
     node.f = node.f || {};
+    let llBad = false; // написаните координати не се разчитат
     node.photos = node.photos || [];
     node.splitters = (node.splitters || []).map(s => Object.assign({}, s));
 
@@ -145,6 +159,20 @@ const Forms = (() => {
       inputOf(nameInp).dataset.k = '__name';
       if (Model.isNet(node) || node.type === 'client') main.appendChild(field('Състояние', statusSelect(node)));
 
+      // GPS координати: мястото на обекта; могат да се напишат или вземат от телефона
+      const llText = typeof node.lat === 'number' ? fmtLatLng(node.lat, node.lng) : '';
+      const llInp = h('input', { type: 'text', value: llText, placeholder: 'напр. 42.346612, 27.180791', 'data-ll': llText, autocomplete: 'off' });
+      const llBtn = h('button', { type: 'button', class: 'icon-btn scan-btn', title: 'Вземи от GPS на телефона', html: ICONS.gps, onclick: async () => {
+        toast('Търся GPS позиция…');
+        const p = await phonePos();
+        if (!p) { toast('GPS позицията не е намерена', 'error'); return; }
+        llInp.value = fmtLatLng(p.lat, p.lng);
+        markDirty();
+        toast(p.acc ? `Взето от GPS (±${Math.round(p.acc)} м)` : 'Взето от GPS');
+      } });
+      main.appendChild(field('GPS координати', h('div', { class: 'row', style: { alignItems: 'center', gap: '6px' } }, h('div', { class: 'grow' }, llInp), llBtn),
+        'Ширина, дължина. Може да поставите координати от Google Maps или да ги вземете от GPS с бутона. Обектът се мести там.'));
+
       const fieldsList = cfg.fields[node.type] || [];
       for (const k of fieldsList) {
         if (k === 'Сигнал (dBm)' && node.type === 'client') continue; // вече е „Измерено ниво“
@@ -162,6 +190,17 @@ const Forms = (() => {
             if (v) { target.value = v.trim(); markDirty(); }
           } });
           main.appendChild(field(k, h('div', { class: 'row', style: { alignItems: 'center', gap: '6px' } }, h('div', { class: 'grow' }, inp), scanBtn)));
+        } else if (/адрес/i.test(k) && !isLongField(k)) {
+          // няма адрес — слагаме координатите на обекта
+          const target = inputOf(inp);
+          const putBtn = h('button', { type: 'button', class: 'icon-btn scan-btn', title: 'Сложи координатите', html: ICONS.gps, onclick: () => {
+            const p = parseLatLng(llInp.value);
+            if (!p) { toast('Първо попълнете GPS координатите', 'error'); return; }
+            target.value = fmtLatLng(p[0], p[1]);
+            markDirty();
+          } });
+          main.appendChild(field(k, h('div', { class: 'row', style: { alignItems: 'center', gap: '6px' } }, h('div', { class: 'grow' }, inp), putBtn),
+            'Няма адрес? Бутонът вдясно слага координатите.'));
         } else main.appendChild(field(k, inp));
       }
       // полета със стойност, които вече не са в списъка
@@ -387,6 +426,13 @@ const Forms = (() => {
           if (v.trim()) node.f[k] = v.trim(); else delete node.f[k];
         }
       });
+      const ll = $('[data-ll]', root);
+      llBad = false;
+      if (ll && ll.value.trim() !== ll.dataset.ll) {
+        const p = parseLatLng(ll.value);
+        if (p) { node.lat = p[0]; node.lng = p[1]; ll.dataset.ll = ll.value.trim(); }
+        else llBad = true;
+      }
       const ports = $('[data-ports]', root);
       if (ports) node.ports = ports.value.split('\n').map(s => s.trim()).filter(Boolean);
       const tx = $('[data-tx]', root);
@@ -401,6 +447,7 @@ const Forms = (() => {
         toast('Въведете име на клиента', 'error');
         return false;
       }
+      if (llBad) { toast('Координатите не се разчитат. Пишете ги така: 42.346612, 27.180791', 'error'); return false; }
       if (typeof node.lat !== 'number') { toast('Липсва местоположение', 'error'); return false; }
       const t = Model.typeDef(node);
       const clean = JSON.parse(JSON.stringify(node));

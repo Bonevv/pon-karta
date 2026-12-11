@@ -1121,6 +1121,16 @@ window.LANG_EN = {
   "Изтрити {0} обекта и {1} кабела": "Deleted {0} objects and {1} cables",
   "{0} обекта": "{0} objects",
   "{0} кабела": "{0} cables",
+  "GPS координати": "GPS coordinates",
+  "напр. 42.346612, 27.180791": "e.g. 42.346612, 27.180791",
+  "Вземи от GPS на телефона": "Take from the phone's GPS",
+  "Взето от GPS (±{0} м)": "Taken from GPS (±{0} m)",
+  "Взето от GPS": "Taken from GPS",
+  "Ширина, дължина. Може да поставите координати от Google Maps или да ги вземете от GPS с бутона. Обектът се мести там.": "Latitude, longitude. You can paste coordinates from Google Maps or take them from GPS with the button. The object moves there.",
+  "Сложи координатите": "Insert the coordinates",
+  "Първо попълнете GPS координатите": "Fill in the GPS coordinates first",
+  "Няма адрес? Бутонът вдясно слага координатите.": "No address? The button on the right inserts the coordinates.",
+  "Координатите не се разчитат. Пишете ги така: 42.346612, 27.180791": "Can't read the coordinates. Write them like this: 42.346612, 27.180791",
 };
 
 window.HELP_HTML_EN = `
